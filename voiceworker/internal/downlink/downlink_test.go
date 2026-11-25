@@ -25,6 +25,7 @@ type sim struct {
 	loss     float64 // random loss after the queue, a Wi-Fi link's own
 	swap     float64 // the share of deliveries swapped with the next, the SFU's goroutines' reordering
 	noTimes  bool
+	silent   bool // nobody speaks, and the SFU sends nothing: DTX's short packets are never sent (M29)
 	rng      *rand.Rand
 
 	sfuCap  int
@@ -75,7 +76,9 @@ func (s *sim) run(d time.Duration) {
 			s.sfuCap, s.pending = s.pending[0].cap, s.pending[1:]
 		}
 		for slot := range min(s.speakers, s.sfuCap) {
-			s.send(slot)
+			if !s.silent {
+				s.send(slot)
+			}
 		}
 		s.deliver()
 		if r := s.c.Report(); len(s.caps) == 0 && r.Cap != s.sfuCap || len(s.caps) > 0 && r.Cap != s.caps[len(s.caps)-1].cap {
@@ -396,6 +399,29 @@ func TestWhatIsNotWrittenIsNotMeasured(t *testing.T) {
 	s.run(40 * time.Second)
 	if capped := s.cappedFor(20*time.Second, 3); !s.c.Report().Measurable || capped < 14*time.Second {
 		t.Fatalf("no send times on a link that carries two: capped for %v of the last 20 s", capped)
+	}
+}
+
+// abs-send-time wraps every 64 s, and a room where nobody speaks sends nothing. Read from the last send time
+// alone, a silence past 32 s read as a queue of 64 s, which cut the first slot three people spoke into
+// afterwards (M36a's manual pass), and each silence added 64 s more. A silence is no queue, however long,
+// and a queue that comes after one is still seen.
+func TestASilenceIsNoQueue(t *testing.T) {
+	s := newSim(t, 3, 3, 1)
+	s.run(5 * time.Second)
+	for _, quiet := range []time.Duration{31, 33, 40, 63, 64, 65, 100, 200, 3600} {
+		s.silent = true
+		s.run(quiet * time.Second)
+		s.silent = false
+		s.run(3 * time.Second)
+		if r := s.c.Report(); len(s.caps) != 0 || r.Queue > 10*time.Millisecond {
+			t.Fatalf("after %d s of silence: the cap changed %d times, a queue of %v", quiet, len(s.caps), r.Queue)
+		}
+	}
+	s.rate = 360_000
+	s.run(10 * time.Second)
+	if r := s.c.Report(); r.Cap != 2 {
+		t.Fatalf("after the silences, a link that carries two slots left the cap at %d", r.Cap)
 	}
 }
 

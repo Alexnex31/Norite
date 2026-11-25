@@ -146,10 +146,10 @@ type Controller struct {
 	numbered  bool
 	measuring bool
 
-	// The send times, extended past abs-send-time's 64 s wrap, in its 2^-18 s units.
-	sentLast uint32
-	sentExt  int64
-	timed    bool
+	// The send times, extended past abs-send-time's 64 s wrap, in its 2^-18 s units, and when the last arrived.
+	sentExt int64
+	timedAt time.Duration
+	timed   bool
 	// The smallest delay in each half of baseWindow, and the arrivals' queues, newest last.
 	minNow, minPrev time.Duration
 	half            time.Duration
@@ -280,12 +280,16 @@ func idx(k int64) int64 { return ((k % ring) + ring) % ring }
 
 // delay takes one send time in, and the queue the packet waited in.
 func (c *Controller) delay(sendTime uint32, at time.Duration) {
+	// The 24 bits wrap every 64 s, and a room where nobody speaks sends nothing, so the distance from the last
+	// send time alone is 64 s wrong after any silence past 32 s: M36a's manual pass read a minute's silence as
+	// a 64 s queue, and cut. A send time is read nearest to where the arrivals put it, the last one plus the
+	// time since it arrived, which is right while the queue moves by less than 32 s between two packets.
 	if !c.timed {
-		c.timed, c.sentLast = true, sendTime
+		c.timed, c.sentExt, c.timedAt = true, int64(sendTime), at
 	}
-	d := int32((sendTime-c.sentLast)<<8) >> 8 //nolint:gosec // abs-send-time's 24 bits' signed distance
-	c.sentExt += int64(d)
-	c.sentLast = sendTime
+	expect := c.sentExt + int64((at-c.timedAt).Seconds()*(1<<18))
+	d := int32((sendTime-uint32(expect))<<8) >> 8 //nolint:gosec // abs-send-time's 24 bits' signed distance
+	c.sentExt, c.timedAt = expect+int64(d), at
 	sent := time.Duration(c.sentExt * int64(time.Second) >> 18)
 	oneWay := at - sent
 	if !c.haveBase || at-c.half > baseWindow/2 {
