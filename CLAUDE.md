@@ -406,7 +406,7 @@ range. From M4 on, the PR-plus-tag pairing above applies normally again.
 ## Milestone status
 
 **Phases B, C and D are complete** (B through M11a, C through M17 with M13a built last, D through M24).
-**Phase E is under way, M36 done.** The dependency-ordered roadmap, `M0` through `M125` plus suffixed
+**Phase E is under way, M36a done.** The dependency-ordered roadmap, `M0` through `M125` plus suffixed
 insertions, with Phase P (the flagship's Kubernetes track) running in parallel, is `docs/roadmap.md`, which is
 also the authority for what each milestone owes. What follows is a summary: the reasoning of a milestone is in
 its roadmap entry, its ADRs, `docs/security-ledger.md` and its commits, and this file's history keeps the long
@@ -581,6 +581,13 @@ agent never creates a `v*` tag or bumps a version.**
   lost, a change during a restarted daemon's wait unmuting the caller and not written, a rejoin outliving a
   sign-out, a status with no call keeping its processing, a worker the daemon killed started again, and a
   removal the state file refused left on disk.
+- **M36a — Voice downlink adaptation**: done. The SFU numbers what it sends each listener and stamps when,
+  so the worker measures its downlink on that hop alone, never from the jitter buffers, which add the
+  speaker's uplink. `internal/downlink` cuts a slot on a queue standing or on loss past 5% and tries it again
+  after 3 to 6 s, sent as the subscribe's `caps.audio` beside the person's `cap`, and `norite voice status`
+  says "Limited to 2 streams by your connection." Its manual pass, four accounts in one VM through TURN,
+  found the controller cutting on an open link after every silence past 32 s, abs-send-time's half-period,
+  fixed. Windows was not walked.
 
 ## What keeps coming back
 
@@ -624,6 +631,9 @@ that milestone's roadmap entry, commits and ledger entries hold the detail.
   and restarted a server. Before trusting a recovery, cause the loss the way the world does.
 - **A test's silence is not a device's** (M29). Digital silence hid the comfort noise that real quiet
   makes DTX send, and every talk-spurt played 440 ms late. Feed a test the signal the device delivers.
+- **A model that never pauses cannot see a clock wrap** (M36a). The downlink's model spoke without a break,
+  and so did the done-when's tones; a room falls quiet for a minute, which sends nothing, and abs-send-time
+  read across that gap was 64 s wrong. When a value wraps, test across a gap longer than half its period.
 - **A test of what is sent is not a test of what is heard** (M30). A sender too slow for real time encoded
   half its frames, and its test counted encodes, while the far end played silence for ten seconds. Assert
   at the far end.
@@ -2699,7 +2709,9 @@ And on what a listener's downlink carries, from M36a:
   numbers add the speaker's uplink loss to the listener's downlink loss. The SFU numbers every packet it sends
   a connection, over all its slots, and stamps when it sent it (`slot.write`); a gap in that number is the
   downlink's, and arrival minus send time against a ten-second minimum is its queue. Anything new that judges
-  a receiver's link reads those, and a number is taken only by a packet written.
+  a receiver's link reads those, and a number is taken only by a packet written. **A send time is read
+  nearest to where the arrivals put it**, never from the last one alone: abs-send-time wraps every 64 s and a
+  silent room sends nothing, so a minute's quiet read as a 64 s queue (`TestASilenceIsNoQueue`).
 - **The controller is `voiceworker/internal/downlink`'s**, pure and on the caller's clock. It cuts on a queue
   standing without draining or on loss past 5%, undoes a cut that changed nothing, and tries a slot again
   after 3 to 6 s; it acts only while every slot the cap allows is filled. A change to its numbers is read

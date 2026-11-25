@@ -2875,6 +2875,21 @@ of this section.
   - **What it cannot tell apart**: random loss at the cut line itself, 3% to 5%, from a link overflowing by
     as much. In the model, a minute of three people speaking at once over 5% random loss kept a slot cut for
     up to 26 s.
+  - **Its manual pass found the controller cutting on an open link** after every silence past 32 s.
+    abs-send-time wraps every 64 s, the send time was read from the last one alone, and a room where nobody
+    speaks sends nothing, so a minute's quiet read as a queue of 64 s and the first three voices after it
+    lost a slot for six seconds. A send time is now read nearest to where the arrivals put it, and the
+    model gained a silence that sends nothing (`TestASilenceIsNoQueue`). The model spoke without a pause,
+    which is the one thing a room does that it never did.
+  - **The pass ran in one VM** with four accounts, through TURN, the listener's downlink shaped in the guest
+    and three people reading passages in voice mode, so with their pauses. At four fifths of what three
+    slots take on the wire (350 kbit/s, a slot being about 146 kbit/s with TURN's and SRTP's headers) the
+    listener capped within six seconds and lost 0.9% over the limit's last ten seconds, and every slot came
+    back about six seconds after the lift. At 300 kbit/s, which two slots fill to 97%, it settled between
+    one and two. A speaker losing 15% of their own uplink never capped the listener; 8% random loss on the
+    downlink cut once, for about two seconds, and held every slot afterwards. A cap of one set under the
+    limit read "You hear one person at a time" with no limit named, and lifting it gave back the link's two
+    without a loss. Windows was not walked: the line is the same Go on every OS.
 - **M37 — Voice deployment opt-out**: the Instance Admin config toggle (also added to
   `norite instance init`, extending M2/M10), voice+text channels degrade to text-only,
   voice UI is hidden entirely (not grayed out) in CLI/TUI/GUI when disabled. Done when: an instance with
