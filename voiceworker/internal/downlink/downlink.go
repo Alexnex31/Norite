@@ -135,10 +135,10 @@ type Controller struct {
 	mu   sync.Mutex
 	base time.Time
 
-	ceiling, cap int
-	// limited is whether cap is the link's rather than the ceiling's: a ceiling raised lifts a cap that only
-	// followed it.
-	limited bool
+	// cap is what is asked for: the fewer of the person's ceiling and link, what the link was found to carry.
+	// The link's is kept apart, so that a person who caps lower and then lifts their cap comes back to what
+	// the link carries, not to every slot and the overflow that finds it again.
+	ceiling, cap, link int
 
 	// The numbers: newest is the highest seen, extended past the 16 bits' wrap.
 	nums      [ring]number
@@ -198,20 +198,15 @@ const (
 // New starts at ceiling, every slot the person allows: a call starts as it would without the controller.
 func New(ceiling int, now time.Time) *Controller {
 	ceiling = min(max(ceiling, 0), Slots)
-	return &Controller{base: now, ceiling: ceiling, cap: ceiling, hold: minHold}
+	return &Controller{base: now, ceiling: ceiling, cap: ceiling, link: Slots, hold: minHold}
 }
 
-// SetCeiling is the person's cap changing. A cap that only followed the old ceiling follows the new one; one
-// the link set is kept, under the new ceiling.
+// SetCeiling is the person's cap changing: the cap is the fewer of it and what the link carries.
 func (c *Controller) SetCeiling(ceiling int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ceiling = min(max(ceiling, 0), Slots)
-	c.ceiling = ceiling
-	if !c.limited || c.cap > ceiling {
-		c.cap = ceiling
-	}
-	c.limited = c.cap < c.ceiling
+	c.ceiling = min(max(ceiling, 0), Slots)
+	c.cap = min(c.link, c.ceiling)
 }
 
 // Report is the decision as it stands.
@@ -508,7 +503,7 @@ func (c *Controller) change(to int, at time.Duration) {
 		c.trace("%v: %d -> %d, own %.3f", at, c.cap, to, c.ownLoss)
 	}
 	c.cap = min(max(to, 1), c.ceiling)
-	c.limited = c.cap < c.ceiling
+	c.link = c.cap
 	c.changed, c.changedAt, c.judgeSet = true, at, false
 	// Packets sent before the change are still in the queue: they arrive within settle and the longest any
 	// packet has just waited.

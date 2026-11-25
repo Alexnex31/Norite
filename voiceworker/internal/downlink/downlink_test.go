@@ -332,6 +332,11 @@ func TestThePersonsCapIsTheCeiling(t *testing.T) {
 	if r := s.c.Report(); r.Cap != 1 || r.Capped {
 		t.Fatalf("a ceiling under the link's cap: cap %d, capped %v", r.Cap, r.Capped)
 	}
+	// Lifted again, the cap is what the link carries, not every slot and an overflow to find it again.
+	s.c.SetCeiling(3)
+	if r := s.c.Report(); r.Cap != 2 || !r.Capped {
+		t.Fatalf("a ceiling lifted over what the link carries: cap %d, capped %v", r.Cap, r.Capped)
+	}
 }
 
 // A link that stays full is tried again less and less often, never further apart than maxHold: each try
