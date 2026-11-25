@@ -2401,7 +2401,13 @@ A slot keeps one SSRC towards its receiver; when its sender changes, the SFU rew
 timestamps to stay continuous and puts the sender's source id in the packet's **CSRC**. The data channel
 and the media are separate transports with no order between them, so the slot map says who a source id
 is and the CSRC says which packets are theirs, exact to the packet. RTCP is terminated per hop, and header
-extensions other than the audio level are stripped on forward.
+extensions other than the audio level are stripped on forward. Since M36a the SFU writes two of its own on
+everything it sends a receiver: a transport-wide number counted over all that receiver's slots, and
+abs-send-time. They are what the receiver measures its downlink by. A gap in a slot's rewritten sequence
+numbers is a loss on either hop, the speaker's uplink or the receiver's downlink, while a gap in the
+transport-wide number is the downlink's alone, since a packet the uplink lost never reached the SFU to take
+one. A subscription caps each kind of slot as well as all of them together (`caps`, M36a), which is how a
+receiver whose downlink carries fewer asks for fewer, beside the person's own cap.
 
 **Active speaker**: the RFC 6464 audio-level header extension, readable by the SFU without touching the
 payload, drives both the indicator and selective forwarding. Levels are self-reported, so the SFU
@@ -3286,8 +3292,20 @@ during implementation, and must be documented plainly wherever the relevant subs
   - **The effect:** a receiver on a weak link gets up to 16 slots of up to 128 kbps by default, whatever it
     can carry.
   - **The answer:** subscription, which is client-driven and capped (ADR 0023). Since M34 a person caps it
-    by hand (`norite voice streams 1|2|3|all`, `voice.max_streams`). A receiver that caps itself from what
-    its downlink loses is M36a's.
+    by hand (`norite voice streams 1|2|3|all`, `voice.max_streams`).
+  - **Built at M36a:** the receiver caps itself from what its downlink carries
+    (`voiceworker/internal/downlink`), measured from the transport-wide number and send time the SFU writes
+    on that hop (§6). A slot is cut on a queue standing or loss past 5%; a cut that changes nothing is
+    undone, since random loss is not a full link; and a slot is tried again after 3 to 6 s. On a shaped link
+    that carries two of three speakers, the receiver settles at two and loses 0.3 to 0.7%, against 21%
+    uncapped, and is back on three within 5 s once the shaping lifts.
+  - **What it cannot tell apart:** random loss at the cut line itself, 3% to 5%, from a link that overflows
+    by as much. In the model, three people speaking at once for a minute over 5% random loss kept a slot cut
+    for up to 26 s of it; 8% random loss for up to 13 s, every slot back at the end. Only while more people
+    speak than the cap allows, since a silent slot costs nothing.
+  - **What stays:** the SFU still forwards each slot at its sender's bitrate. A receiver that cannot carry
+    one slot loses on it, since the floor is one: lowering what one sender sends for one receiver is
+    simulcast's (M107).
 - **A browser alone cannot complete an OAuth sign-in, by design.** The flow is bound to the *client* that
   started it rather than to the browser that walks through it: `/authorize` requires a `flow_challenge` and
   `/auth/oauth/exchange` requires the matching `flow_verifier` (§2). Someone who opens an authorize URL by

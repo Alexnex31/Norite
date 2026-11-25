@@ -223,10 +223,11 @@ frontend/      React SPA — the later, tertiary web client (Phase O)
   joins at Phase O)
 - `just test` — every Go module's tests, **with `-race`**, because that is what CI runs and a gate that
   differs from CI is not a gate. Since M30, the voice-worker's timing and differential tests run after the rest
-  without it, in CI too, four of them since M31:
+  without it, in CI too, five of them since M36a:
   - the two differential tests, which the detector slows eighteenfold through wazero's interpreter;
   - the latency budget, which times the program the detector slows;
-  - M31's shaped-link test, which times a queue and a delay in two real calls.
+  - M31's shaped-link test, which times a queue and a delay in two real calls;
+  - M36a's shaped-downlink test, which does the same in four.
 
   **Needs a running container runtime**: the backend's integration tests start a real Postgres via
   `testcontainers-go`, and since M18 a Valkey for the Redis paths. Costs about 1.6x, not the 10x the race
@@ -2155,8 +2156,10 @@ And on the SFU, from M26 (ADR 0023 as amended):
   DTLS against its fingerprint. The offer is checked on structure and never echoed; Pion's own refusals
   are logged, not returned.
 - **The forward path never reads a payload** and allocates nothing; `BenchmarkForward` holds it there.
-  A slot writes its own header: its SSRC, the sender's source id as CSRC, no extension but the audio
-  level re-encoded, and no RTCP crosses a hop.
+  A slot writes its own header: its SSRC, the sender's source id as CSRC, no extension of the sender's but
+  the audio level re-encoded, and no RTCP crosses a hop. Since M36a it adds two of its own, the
+  connection's transport-wide number and abs-send-time, written into buffers of the slot's, never through
+  Pion's interceptor, which allocates.
 - **Everything a peer sends is bounded against a hostile one**, and each bound has a test that plays it:
   packets and bits per track, RTCP and messages per connection, data channels, SRTP streams against
   the offer, and the remote candidates ICE adds. A rate past its bound is dropped, and past twice it for
@@ -2689,6 +2692,28 @@ And on rejoining a call, from M36:
   runs them on temporary homes against `serveInstance`, with a session bus that does not exist so no keyring
   is touched, and kills only the PID it started. It never reaches a real service manager: `norite daemon
   stop` is tested against `answerLeave` in `daemonctl`.
+
+And on what a listener's downlink carries, from M36a:
+
+- **The downlink is measured on its own hop, never from the jitter buffers.** A slot's rewritten sequence
+  numbers add the speaker's uplink loss to the listener's downlink loss. The SFU numbers every packet it sends
+  a connection, over all its slots, and stamps when it sent it (`slot.write`); a gap in that number is the
+  downlink's, and arrival minus send time against a ten-second minimum is its queue. Anything new that judges
+  a receiver's link reads those, and a number is taken only by a packet written.
+- **The controller is `voiceworker/internal/downlink`'s**, pure and on the caller's clock. It cuts on a queue
+  standing without draining or on loss past 5%, undoes a cut that changed nothing, and tries a slot again
+  after 3 to 6 s; it acts only while every slot the cap allows is filled. A change to its numbers is read
+  against `downlink_test.go`'s model over many seeds, and against the done-when: random loss near the cut
+  line is what it decides worst.
+- **What the downlink carries is the audio kind's cap, `caps.audio`, beside the person's `cap`**, and the
+  SFU fills the fewer. The person's cap is the controller's ceiling (`SetCeiling`), `max_streams` stays what
+  the person asked, and nothing of it is kept past the call.
+- **The worker says it as `DOWNLINK` (op 7) on a change**, and the daemon keeps `VoiceStatus.downlink` only
+  while it caps. The words are `ops.VoiceDownlink`'s.
+- **Testing:** the session's `shaper` shapes either direction (`up`, `down`), each a lane with its bucket,
+  its queue and a share dropped at random. `Options.fixedCap` is a call without the controller. The SFU's
+  `voicetest` client offers the two extensions with `Downlink`, and loses a share of its own sends with
+  `SendOptions.Lost`.
 
 And on the first run, from the `easier-setup` branch:
 

@@ -2831,6 +2831,50 @@ of this section.
   SFU's, by who is speaking. Done when: on a downlink shaped below what three speakers need, a listener's
   loss falls under 5% once it has capped itself, measured at the far end, and returns to every slot within
   a few seconds once the shaping is lifted.
+
+  **As built** (planned by reading the entry against the code; the author took D17's and D19's alternatives,
+  and every other decision as recommended):
+  - **"In its jitter buffers" was the part to correct.** A slot rewrites each packet's sequence number with
+    an offset that changes only when its sender does, so a gap there is a loss on the speaker's uplink or on
+    the listener's downlink, and the two cannot be told apart. Measured that way, a listener on a good link
+    caps itself because somebody else speaks from a bad one, which relieves nothing.
+  - **The SFU writes what the downlink is measured by**: on every packet it sends a connection, a
+    transport-wide number counted over all its slots, and abs-send-time. A packet a speaker's uplink lost
+    never reaches the SFU to take a number, so a gap is this hop's alone, and the send time shows a queue
+    standing before anything is lost. Both are written by hand into the slot's own buffers, since Pion's
+    header-extension interceptor allocates per packet: `BenchmarkForward` stays at 0 allocs. A listener that
+    offers neither gets neither, and its worker measures nothing and adapts nothing.
+  - **The controller is `voiceworker/internal/downlink`**, pure and on the caller's clock, as `congestion`
+    is. It cuts a slot on a queue standing past 100 ms for a second without draining, or on loss past 5%.
+    A cut is the test of which it was: if loss does not fall and no queue stood, it is undone, and that much
+    loss is the link's own until it rises three standard deviations past it. A slot is tried again after a
+    clean hold of 3 s, doubled at each failed try up to 6 s and counted from the change, and a try that
+    fills a queue is undone at once. It acts only while more people speak than the cap allows, a slot
+    counting as filled while its own sequence numbers advance, and never below one slot or above the
+    person's cap.
+  - **The plan's numbers moved on a model of the link.** Judged at every packet, a window of 50 numbers read
+    3% random loss past 5% one time in four, so loss alone cuts on 300 numbers and a change is judged on 150.
+    A queue draining after a failed try stood long enough to cut a second slot. Counted from when the link
+    came clean, a hold found a lifted limit after 11 s.
+  - **The cap is split by kind now** (D19's alternative): the subscribe gains `caps`, a count per kind,
+    beside `cap` over every kind, which stays the person's (M34). The worker sends what its downlink carries
+    as `caps.audio`, at most once a second, and the SFU fills the fewer. M107 adds `caps.video`. What the
+    link carries is kept apart from the person's cap, so a person who caps lower and lifts it again comes
+    back to the link's, not to every slot and an overflow to find it again.
+  - **The status says it**: the worker's `DOWNLINK` frame (op 7) and `VoiceStatus.downlink`, `streams` and
+    `loss`, while the downlink carries fewer than the person allows. `norite voice status` says "Limited to 2
+    streams by your connection" (D17's alternative); the loss is in `--json`. Nothing goes in M36's
+    breadcrumb: a rejoin measures again from every slot.
+  - **The done-when's test is `TestTheListenerFollowsAConstrainedDownlink`**, beside M31's shaped-link test,
+    whose shaper gained a downlink. Three speakers hold push-to-talk on a tone each, so that every slot stays
+    filled, and a listener sits behind a downlink shaped to four fifths of what three slots take with a
+    300 ms queue. Measured by the shaper: the listener settled at two slots and lost 0.3 to 0.7% over the
+    limit's last ten seconds, against 21% with the controller off, and was back on three slots 4.6 to 4.7 s
+    after the shaping lifted. A speaker whose uplink lost 15% left 215 frames for the listener to conceal and
+    never capped it; a downlink losing 8% at random cut once, undid it, and held every slot.
+  - **What it cannot tell apart**: random loss at the cut line itself, 3% to 5%, from a link overflowing by
+    as much. In the model, a minute of three people speaking at once over 5% random loss kept a slot cut for
+    up to 26 s.
 - **M37 — Voice deployment opt-out**: the Instance Admin config toggle (also added to
   `norite instance init`, extending M2/M10), voice+text channels degrade to text-only,
   voice UI is hidden entirely (not grayed out) in CLI/TUI/GUI when disabled. Done when: an instance with
@@ -4019,6 +4063,13 @@ when a constraint the terminal imposed is lifted.
   and a simulated poor-connection participant causes the SFU to drop to a lower layer for them without
   degrading other participants' streams. M26 terminates RTCP per hop and drops a receiver's NACK and PLI;
   video answers them here, from the SFU's own buffer and by asking the sender for a keyframe.
+
+  **From M36a: a subscription caps each kind of slot as well as all of them together.** `cap` is over every
+  kind, and a video slot costs about ten audio ones, so one count over both would not hold; `caps` holds a
+  count per kind, `audio` today, set by the listener's worker from what its downlink carries
+  (`voiceworker/internal/downlink`), and `video` is the field this milestone adds. That controller counts
+  audio slots alone: whether video's layers are chosen by the same measurement, which the SFU's
+  transport-wide number already serves for every slot, is this milestone's decision.
 
 #### Phase O — Web SPA (later, third-priority client)
 
