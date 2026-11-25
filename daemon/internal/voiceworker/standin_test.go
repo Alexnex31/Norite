@@ -330,6 +330,22 @@ func standin(mode string) int {
 				time.Sleep(200 * time.Millisecond)
 				send(voiceipc.OpDSP, voiceipc.DSP{State: voiceipc.DSPFailed, Reason: "r", AutoGain: true})
 			}
+			if mode == "downlink" || mode == "downlinklifts" { // the downlink capping the call once it is up (M36a)
+				// Its devices first, so that the join answers at once rather than after its wait for them.
+				send(voiceipc.OpDevices, dev(voiceipc.DeviceOpen, voiceipc.DeviceOpen, ""))
+				time.Sleep(100 * time.Millisecond)
+				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 3, Measurable: true})
+				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.09, QueueMs: 140,
+					Measurable: true})
+				if mode == "downlinklifts" { // and lifting the cap a moment later
+					time.Sleep(time.Second)
+					send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 3, Loss: 0.01, Measurable: true})
+				}
+			}
+			if mode == "downlinkbadly" { // a cap that nothing measured
+				time.Sleep(100 * time.Millisecond)
+				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true})
+			}
 			if mode == "dspfails" { // a processing that failed, which stays off for the rest of the call
 				send(voiceipc.OpDSP, voiceipc.DSP{State: voiceipc.DSPFailed, Reason: "the chain trapped"})
 			}

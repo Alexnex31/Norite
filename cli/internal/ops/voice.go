@@ -91,6 +91,18 @@ func VoiceRights(r *ipc.VoiceRights) []string {
 	return out
 }
 
+// VoiceDownlink words what the call's downlink carries (M36a), for the TUI and the GUI as for the command:
+// how many streams it limits the call to, while it does, and nothing otherwise. The loss is in --json.
+func VoiceDownlink(d *ipc.VoiceDownlink) string {
+	switch {
+	case d == nil:
+		return ""
+	case d.Streams == 1:
+		return "Limited to 1 stream by your connection"
+	}
+	return fmt.Sprintf("Limited to %d streams by your connection", d.Streams)
+}
+
 // VoiceSelf words what the person set on themselves (M34): a deafen, which mutes too, or a mute, or
 // nothing. Both hold from call to call, so with no call, inCall false, they are said of the next one: "nobody
 // hears you" under "Not in a voice call" read as a call going on unheard (M34's Mac pass).

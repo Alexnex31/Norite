@@ -678,6 +678,10 @@ func (v view) Text(t *output.Text) {
 	if v.MaxStreams != nil {
 		t.Line("%s.", capitalized(streamsWords(*v.MaxStreams)))
 	}
+	// What the connection carries (M36a): fewer than the person allows, measured by the worker.
+	if line := ops.VoiceDownlink(v.Downlink); line != "" && v.State != ipc.VoiceIdle {
+		t.Line("%s.", line)
+	}
 	// What the devices are doing (M32): during a call, and after one their failing ended. The words are the
 	// client's, and the worker's reason in them is cleaned.
 	for _, line := range ops.VoiceDevices(v.Microphone, v.Speakers, v.goos) {

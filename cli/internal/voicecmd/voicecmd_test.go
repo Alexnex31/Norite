@@ -516,14 +516,15 @@ func TestALocalMuteFilesNoReport(t *testing.T) {
 	}
 }
 
-// The status says who speaks, what the person set on themselves, whom they muted, how many they hear, and
-// what the processing is doing, each in words.
+// The status says who speaks, what the person set on themselves, whom they muted, how many they hear and how
+// many their connection carries (M36a), and what the processing is doing, each in words.
 func TestTheStatusSaysTheCallsControl(t *testing.T) {
 	two := 2
 	d := &fakeDaemon{status: ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "42", Available: true,
 		Self: ipc.VoiceSelf{Mute: true}, LocalMutes: []string{"7", "8"}, MaxStreams: &two,
 		Speaking: []string{"9"}, Processing: &ipc.VoiceJoin{NoiseSuppression: true},
-		DSP: &ipc.VoiceDSP{State: ipc.VoiceDSPRunning, NoiseSuppression: true}}}
+		DSP:      &ipc.VoiceDSP{State: ipc.VoiceDSPRunning, NoiseSuppression: true},
+		Downlink: &ipc.VoiceDownlink{Streams: 1, Loss: 0.09}}}
 	r := norite(t, d, false, "status")
 	require.NoError(t, r.err)
 	assert.Equal(t, "In a voice call in channel 42.\n"+
@@ -531,7 +532,13 @@ func TestTheStatusSaysTheCallsControl(t *testing.T) {
 		"Speaking now: 9.\n"+
 		"You muted yourself: nobody hears you.\n"+
 		"Muted for you alone: 7, 8.\n"+
-		"You hear at most 2 people at once.\n", r.out)
+		"You hear at most 2 people at once.\n"+
+		"Limited to 1 stream by your connection.\n", r.out)
+	d.status.Downlink.Streams = 2
+	r = norite(t, d, false, "status")
+	require.NoError(t, r.err)
+	assert.Contains(t, r.out, "Limited to 2 streams by your connection.\n")
+	d.status.Downlink = nil
 
 	// A change asked for that has not taken yet says both, what runs and what was asked.
 	d.status.Processing = new(ipc.VoiceAllOn())

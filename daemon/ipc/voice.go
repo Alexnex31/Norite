@@ -409,6 +409,10 @@ type VoiceStatus struct {
 	// DSP is what the call's audio processing is doing, as its worker last said, where Processing is what
 	// was asked: nil before it has said and with no call.
 	DSP *VoiceDSP `json:"dsp"`
+	// Downlink is how many people the call's downlink carries (M36a), while it carries fewer than the
+	// person allows: the worker found that a slot more lost too much or queued. Nil when it carries every
+	// one, with no call, and when the voice server writes nothing to measure it by.
+	Downlink *VoiceDownlink `json:"downlink"`
 	// Input is how the call's microphone is let through (M35), while there is a call; nil when there is
 	// none.
 	Input *VoiceInputStatus `json:"input"`
@@ -483,6 +487,13 @@ type VoiceDSP struct {
 	EchoCancellation bool   `json:"echo_cancellation"`
 	NoiseSuppression bool   `json:"noise_suppression"`
 	AutoGain         bool   `json:"auto_gain"`
+}
+
+// VoiceDownlink is the downlink capping the call (M36a): Streams people heard at once at most, and the loss
+// it measured, from 0 to 1.
+type VoiceDownlink struct {
+	Streams int     `json:"streams"`
+	Loss    float64 `json:"loss"`
 }
 
 // The DSP's states, voiceipc's words, held equal by a test in daemon/internal/voiceworker.

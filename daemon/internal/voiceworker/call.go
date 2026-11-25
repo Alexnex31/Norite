@@ -733,7 +733,7 @@ func (v *Voice) join(ctx context.Context, channel string, req ipc.VoiceJoinReque
 	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceJoining, channel, "", &asked
 	v.status.EndedInCall = false
 	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP = nil, nil
+	v.status.Speaking, v.status.DSP, v.status.Downlink = nil, nil, nil
 	v.status.Input = &ipc.VoiceInputStatus{Mode: req.Mode, Key: req.Key}
 	if rj == nil {
 		v.status.Rejoin = nil
@@ -1115,8 +1115,9 @@ func (v *Voice) rights(c *call, r voiceipc.Rights) {
 	v.publish()
 }
 
-// control keeps what the worker says of who speaks and of its processing (M34), if c is still the call.
-// Who speaks is ids the worker checked; the processing's reason is its words, cleaned and cut.
+// control keeps what the worker says of who speaks and of its processing (M34), and of its downlink (M36a),
+// if c is still the call. Who speaks is ids the worker checked; the processing's reason is its words,
+// cleaned and cut; the downlink is numbers the worker checked, kept only while it caps.
 func (v *Voice) control(c *call, ev Event) {
 	v.mu.Lock()
 	if v.current != c {
@@ -1132,6 +1133,11 @@ func (v *Voice) control(c *call, ev Event) {
 			AutoGain: ev.DSP.AutoGain}
 		close(c.dspChanged)
 		c.dspChanged = make(chan struct{})
+	case ev.Downlink != nil:
+		v.status.Downlink = nil
+		if d := ev.Downlink; d.Capped {
+			v.status.Downlink = &ipc.VoiceDownlink{Streams: d.Streams, Loss: d.Loss}
+		}
 	default:
 		v.mu.Unlock()
 		return
@@ -1295,7 +1301,7 @@ func (v *Voice) ended(c *call, why string, by *voiceipc.Devices) {
 	v.status.EndedInCall = v.status.State == ipc.VoiceInCall
 	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceIdle, "", reason(why), nil
 	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Input = nil, nil, nil
+	v.status.Speaking, v.status.DSP, v.status.Downlink, v.status.Input = nil, nil, nil, nil
 	if by != nil {
 		v.status.Microphone, v.status.Speakers = statusDevices(*by)
 	}
@@ -1411,7 +1417,7 @@ func (v *Voice) leave(c *call, why string) ipc.VoiceStatus {
 	v.status.EndedInCall = v.status.State == ipc.VoiceInCall
 	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceIdle, "", why, nil
 	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Input = nil, nil, nil
+	v.status.Speaking, v.status.DSP, v.status.Downlink, v.status.Input = nil, nil, nil, nil
 	w := c.worker
 	// A call left is not joined again, unless the daemon is what is stopping (M36's D6): that keeps the
 	// breadcrumb, for the start that follows a restart.
