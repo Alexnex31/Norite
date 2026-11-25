@@ -24,11 +24,23 @@ const maxBuffered = 64 << 10
 type subscription struct {
 	pin  []snowflake.ID
 	drop map[snowflake.ID]bool
-	// cap is how many slots the client wants filled, at most; -1 is all of them.
-	cap int
+	// cap is how many slots the client wants filled, at most, of every kind together; -1 is all of them.
+	// audioCap and videoCap bound one kind each, the same way (M36a).
+	cap, audioCap, videoCap int
 }
 
-var noSubscription = subscription{cap: -1}
+var noSubscription = subscription{cap: -1, audioCap: -1, videoCap: -1}
+
+// capOf is how many slots of kind the subscription fills at most, -1 for no bound of the kind's own.
+func (s subscription) capOf(kind string) int {
+	switch kind {
+	case voiceproto.KindAudio:
+		return s.audioCap
+	case voiceproto.KindVideo:
+		return s.videoCap
+	}
+	return -1
+}
 
 // refusal is why a connection is refused, in a sentence for whoever wrote the client: it is sent to them
 // as it is.
@@ -159,7 +171,7 @@ func (c *conn) onSubscribe(b []byte) error {
 	if len(m.Pin) > voiceproto.MaxSubscribeList || len(m.Drop) > voiceproto.MaxSubscribeList {
 		return refusalf("subscribe names more than %d users", voiceproto.MaxSubscribeList)
 	}
-	sub := subscription{drop: map[snowflake.ID]bool{}, cap: -1}
+	sub := subscription{drop: map[snowflake.ID]bool{}, cap: -1, audioCap: -1, videoCap: -1}
 	for _, s := range m.Pin {
 		id, err := snowflake.Parse(s)
 		if err != nil {
@@ -181,6 +193,20 @@ func (c *conn) onSubscribe(b []byte) error {
 			return refusalf("a cap is not negative")
 		}
 		sub.cap = *m.Cap
+	}
+	if m.Caps != nil {
+		for _, c := range []struct {
+			n  *int
+			to *int
+		}{{m.Caps.Audio, &sub.audioCap}, {m.Caps.Video, &sub.videoCap}} {
+			if c.n == nil {
+				continue
+			}
+			if *c.n < 0 {
+				return refusalf("a cap is not negative")
+			}
+			*c.to = *c.n
+		}
 	}
 	c.mu.Lock()
 	c.sub = sub

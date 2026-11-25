@@ -16,6 +16,7 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 	"github.com/rs/zerolog"
 
@@ -158,10 +159,15 @@ func New(opts Options) (*SFU, error) {
 	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
 	}
-	if err := media.RegisterHeaderExtension(
-		webrtc.RTPHeaderExtensionCapability{URI: voiceproto.AudioLevelURI}, webrtc.RTPCodecTypeAudio,
-	); err != nil {
-		return nil, err
+	// The audio level, which the SFU reads and forwards, and since M36a abs-send-time, which it writes on
+	// every packet it sends beside the transport-wide number ConfigureTWCCSender registers below: the two
+	// are what a listener measures its own downlink by (slot.write).
+	for _, uri := range []string{voiceproto.AudioLevelURI, sdp.ABSSendTimeURI} {
+		if err := media.RegisterHeaderExtension(
+			webrtc.RTPHeaderExtensionCapability{URI: uri}, webrtc.RTPCodecTypeAudio,
+		); err != nil {
+			return nil, err
+		}
 	}
 
 	// RTCP is terminated per hop: these interceptors send receiver reports to senders and sender reports

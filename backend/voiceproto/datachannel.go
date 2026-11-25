@@ -73,13 +73,22 @@ type Speaking struct {
 }
 
 // Subscribe replaces the connection's subscription whole. Pin is served first, in order; Drop is never
-// served; Cap, when set, is fewer slots than the connection has. The server's own exclusion is applied
-// before any of it, and a pin cannot override it.
+// served; Cap, when set, is fewer slots than the connection has, of every kind together, and Caps fewer of
+// one kind (M36a). The server's own exclusion is applied before any of it, and a pin cannot override it.
 type Subscribe struct {
 	Op   string   `json:"op"`
 	Pin  []string `json:"pin"`
 	Drop []string `json:"drop"`
 	Cap  *int     `json:"cap,omitempty"`
+	Caps *Caps    `json:"caps,omitempty"`
+}
+
+// Caps bounds the slots of each kind a subscription fills, a kind it leaves out by Cap alone (M36a). A
+// voice-worker sets Audio to what its downlink carries, beside the person's own Cap; video's (M107) is
+// another field here.
+type Caps struct {
+	Audio *int `json:"audio,omitempty"`
+	Video *int `json:"video,omitempty"`
 }
 
 // Refused is the SFU's last message before it closes the connection, saying why.

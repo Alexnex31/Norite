@@ -194,7 +194,7 @@
       }
     },
     "Subscribe": {
-      "description": "Replaces the connection's subscription whole. pin is served first, in order; drop is never served; cap, when present, uses that many of the connection's slots at most. The server's exclusion applies before any of it, and a pin does not override it.",
+      "description": "Replaces the connection's subscription whole. pin is served first, in order; drop is never served; cap, when present, uses that many of the connection's slots at most, of every kind together; caps, when present, bounds the slots of each kind it names (M36a), a voice-worker's audio being what its downlink carries. The server's exclusion applies before any of it, and a pin does not override it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -223,6 +223,20 @@
         "cap": {
           "type": "integer",
           "minimum": 0
+        },
+        "caps": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "audio": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "video": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },

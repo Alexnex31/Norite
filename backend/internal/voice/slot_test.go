@@ -15,9 +15,17 @@ import (
 // written records what a slot writes, in place of the peer connection.
 type written struct{ out []rtp.Header }
 
+// WriteRTP keeps a copy of the header, extensions included: the slot writes the next packet's into the same
+// buffers.
 func (w *written) WriteRTP(h *rtp.Header, _ []byte) (int, error) {
-	c := *h
-	c.CSRC = append([]uint32(nil), h.CSRC...)
+	b, err := h.Marshal()
+	if err != nil {
+		return 0, err
+	}
+	var c rtp.Header
+	if _, err := c.Unmarshal(b); err != nil {
+		return 0, err
+	}
 	w.out = append(w.out, c)
 	return 0, nil
 }

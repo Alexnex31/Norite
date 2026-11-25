@@ -75,6 +75,10 @@ type conn struct {
 	mapSent      uint64
 	mapSentOnce  bool
 	speakingSent uint64
+
+	// downlink counts the packets the SFU has sent the connection, over every slot, for the transport-wide
+	// number each carries (M36a, slot.write). Its slots are written from their senders' goroutines.
+	downlink atomic.Uint32
 }
 
 func newConn(s *SFU, r *room, id, user, issued snowflake.ID) *conn {

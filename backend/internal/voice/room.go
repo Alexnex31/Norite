@@ -267,6 +267,9 @@ func (r *room) assignLocked(now time.Time) []*conn {
 					}
 				}
 				chosen := choose(candidates, sub, loudness, slots)
+				if n := sub.capOf(kind); n >= 0 {
+					chosen = chosen[:min(len(chosen), n)]
+				}
 				if left >= 0 {
 					chosen = chosen[:min(len(chosen), left)]
 				}

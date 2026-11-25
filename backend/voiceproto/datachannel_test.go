@@ -38,6 +38,10 @@ func TestDecodeHoldsTheContractsShape(t *testing.T) {
 		{`{"op":"subscribe","pin":[null],"drop":[]}`, &Subscribe{}},
 		{`{"op":"subscribe","drop":[]}`, &Subscribe{}},
 		{`{"op":"subscribe","pin":[],"drop":[],"cap":null}`, &Subscribe{}},
+		{`{"op":"subscribe","pin":[],"drop":[],"caps":null}`, &Subscribe{}},
+		{`{"op":"subscribe","pin":[],"drop":[],"caps":{"audio":null}}`, &Subscribe{}},
+		{`{"op":"subscribe","pin":[],"drop":[],"caps":{"Audio":1}}`, &Subscribe{}},
+		{`{"op":"subscribe","pin":[],"drop":[],"caps":{"screen":1}}`, &Subscribe{}},
 		{`{"op":"hello"}`, &Hello{}},
 		{`{"op":"hello","Version":"dev"}`, &Hello{}},
 		{`{"op":"hello","version":"dev","Version":"dev"}`, &Hello{}},
@@ -56,6 +60,8 @@ func TestDecodeHoldsTheContractsShape(t *testing.T) {
 	}{
 		{`{"op":"subscribe","pin":[],"drop":[]}`, &Subscribe{}},
 		{`{"op":"subscribe","pin":["1"],"drop":[],"cap":0}`, &Subscribe{}},
+		{`{"op":"subscribe","pin":[],"drop":[],"cap":3,"caps":{"audio":2}}`, &Subscribe{}},
+		{`{"op":"subscribe","pin":[],"drop":[],"caps":{}}`, &Subscribe{}},
 		{`{"op":"slots","map":[{"slot":0,"kind":"audio","source":1,"user":"1","conn":"2"}]}`, &Slots{}},
 	} {
 		if err := Decode([]byte(tc.in), tc.v); err != nil {
