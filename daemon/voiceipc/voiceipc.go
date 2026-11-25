@@ -40,7 +40,8 @@ import (
 
 // The ops. A worker sends HELLO first and once, then OFFER once it has a JOIN, then STATE as its call
 // changes, and from its first STATE, DEVICES as its microphone and speakers change (M32), DSP as its audio
-// processing changes and, once ready, SPEAKING as who speaks changes (M34). The daemon sends JOIN once,
+// processing changes and, once ready, SPEAKING as who speaks changes (M34), and DOWNLINK as what its downlink
+// carries changes (M36a). The daemon sends JOIN once,
 // ANSWER once, RIGHTS whenever what the account may do in the call changes after the answer (M33),
 // SUBSCRIBE and PROCESSING whenever the person changes whom they hear or how their microphone is processed
 // (M34), INPUT whenever the input mode or the push-to-talk key changes (M35), and LEAVE when the call
@@ -52,6 +53,7 @@ const (
 	OpDevices  gatewayproto.Opcode = 4
 	OpSpeaking gatewayproto.Opcode = 5
 	OpDSP      gatewayproto.Opcode = 6
+	OpDownlink gatewayproto.Opcode = 7
 
 	OpJoin       gatewayproto.Opcode = 10
 	OpAnswer     gatewayproto.Opcode = 11
@@ -213,6 +215,40 @@ type DSP struct {
 	EchoCancellation bool   `json:"echo_cancellation"`
 	NoiseSuppression bool   `json:"noise_suppression"`
 	AutoGain         bool   `json:"auto_gain"`
+}
+
+// Downlink is how many people the listener's downlink carries (M36a). Streams is how many slots the worker
+// asks the voice server for, at most what the person allows, and Capped whether that is fewer because the
+// downlink carries no more. Loss and QueueMs are what it measured: the loss over its window, and the queue
+// standing on it. Measurable is false when the voice server writes nothing to measure by, and then nothing
+// adapts.
+type Downlink struct {
+	Streams    int     `json:"streams"`
+	Capped     bool    `json:"capped"`
+	Loss       float64 `json:"loss"`
+	QueueMs    int     `json:"queue_ms"`
+	Measurable bool    `json:"measurable"`
+}
+
+// MaxQueueMs bounds the queue a DOWNLINK reports.
+const MaxQueueMs = 10_000
+
+// Check refuses streams outside 0 to MaxSlots, a loss outside 0 to 1, a queue outside 0 to MaxQueueMs, or a
+// cap that nothing measured or that leaves nobody heard.
+func (d Downlink) Check() error {
+	if d.Streams < 0 || d.Streams > MaxSlots {
+		return fmt.Errorf("%d streams", d.Streams)
+	}
+	if !(d.Loss >= 0 && d.Loss <= 1) { // NaN included
+		return fmt.Errorf("a loss of %v", d.Loss)
+	}
+	if d.QueueMs < 0 || d.QueueMs > MaxQueueMs {
+		return fmt.Errorf("a queue of %d ms", d.QueueMs)
+	}
+	if d.Capped && (!d.Measurable || d.Streams < 1) {
+		return errors.New("a cap the downlink did not measure, or one that leaves nobody heard")
+	}
+	return nil
 }
 
 // The states the DSP is reported in.

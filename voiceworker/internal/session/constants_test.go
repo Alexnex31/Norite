@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Alexnex31/Norite/daemon/voiceipc"
 	"github.com/Alexnex31/Norite/voiceworker/internal/audio"
 	"github.com/Alexnex31/Norite/voiceworker/internal/congestion"
+	"github.com/Alexnex31/Norite/voiceworker/internal/downlink"
 	"github.com/Alexnex31/Norite/voiceworker/internal/dsp"
 	"github.com/Alexnex31/Norite/voiceworker/internal/jitter"
 	"github.com/Alexnex31/Norite/voiceworker/internal/opus"
@@ -57,5 +59,14 @@ func TestTheEncoderStartsWhereTheControllerDoes(t *testing.T) {
 	if b, l := newController(time.Now(), o.Bitrate).Target(); b != o.Bitrate || l != o.LossPercent {
 		t.Errorf("the call's controller starts at %d bps and %d%%, the encoder at %d bps and %d%%", b, l,
 			o.Bitrate, o.LossPercent)
+	}
+}
+
+// The downlink's controller counts the slots the worker receives on, and the daemon's cap bounds what it may
+// name: three numbers in three packages (M36a).
+func TestTheSlotsAreOneCountEverywhere(t *testing.T) {
+	if downlink.Slots != Slots || voiceipc.MaxSlots != Slots {
+		t.Errorf("the worker receives on %d slots, the downlink counts %d and a cap names %d at most", Slots,
+			downlink.Slots, voiceipc.MaxSlots)
 	}
 }

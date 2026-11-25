@@ -17,7 +17,7 @@
       ]
     },
     "WorkerFrame": {
-      "description": "What the worker sends: Hello first and once, Offer once after Join, then State as its call changes, and from its first State, Devices as its microphone and speakers change (M32), DSP as its audio processing changes and, once ready, Speaking as who speaks changes (M34).",
+      "description": "What the worker sends: Hello first and once, Offer once after Join, then State as its call changes, and from its first State, Devices as its microphone and speakers change (M32), DSP as its audio processing changes and, once ready, Speaking as who speaks changes (M34), and Downlink as what its downlink carries changes (M36a).",
       "oneOf": [
         {
           "$ref": "#/$defs/Hello"
@@ -36,6 +36,9 @@
         },
         {
           "$ref": "#/$defs/DSPFrame"
+        },
+        {
+          "$ref": "#/$defs/DownlinkFrame"
         }
       ]
     },
@@ -618,6 +621,83 @@
         },
         "t": {
           "type": "null"
+        }
+      }
+    },
+    "DownlinkFrame": {
+      "type": "object",
+      "description": "op 7 (M36a): how many people the listener's downlink carries, each time that changes or whether it can be measured does.",
+      "required": [
+        "op",
+        "d",
+        "s",
+        "t"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": 7
+        },
+        "d": {
+          "$ref": "#/$defs/Downlink"
+        },
+        "s": {
+          "type": "null"
+        },
+        "t": {
+          "type": "null"
+        }
+      }
+    },
+    "Downlink": {
+      "type": "object",
+      "description": "streams is how many slots the worker asks the voice server for, at most what the person allows; capped whether that is fewer, because the downlink was found to carry no more; loss the downlink's loss over its window, from 0 to 1; queue_ms the queue standing on it; measurable whether the voice server writes the transport-wide number and send time the worker measures by. Unmeasurable, nothing adapts and nothing is capped.",
+      "required": [
+        "streams",
+        "capped",
+        "loss",
+        "queue_ms",
+        "measurable"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "streams": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "capped": {
+          "type": "boolean"
+        },
+        "loss": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "queue_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "measurable": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "capped": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "measurable": {
+            "const": true
+          },
+          "streams": {
+            "minimum": 1
+          }
         }
       }
     },

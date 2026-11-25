@@ -4,6 +4,7 @@
 package session
 
 import (
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Alexnex31/Norite/backend/voiceproto"
 	"github.com/Alexnex31/Norite/daemon/voiceipc"
+	"github.com/Alexnex31/Norite/voiceworker/internal/downlink"
 	"github.com/Alexnex31/Norite/voiceworker/internal/dsp"
 )
 
@@ -18,6 +20,10 @@ import (
 // person has muted for themselves and how many people they hear at once, and what the audio processing is
 // doing. The SFU is an instance's, a stranger's: what it says is bounded here, where it is kept, and an id
 // that is not one drops the message.
+//
+// Since M36a, also how many people the downlink carries: the subscribe asks for the person's cap over
+// every kind, as M34 did, and for what the downlink controller found it carries as the audio kind's own,
+// so the SFU fills the fewer of the two.
 
 // speakingEvery spaces the speaking lists the worker hands the daemon. The SFU sends one each time the list
 // changes, up to ten a second, and the daemon kills a worker past fifty frames a second: a talkative room
@@ -30,6 +36,10 @@ const (
 	maxSlotMap = Slots
 	maxSources = 4 * voiceproto.MaxSubscribeList
 )
+
+// downlinkEvery is how often the call reads its downlink's controller, which spaces its own changes a
+// second apart: a change waits this long at most to be asked for.
+const downlinkEvery = 100 * time.Millisecond
 
 // textSender is the data channel as a subscribe is sent on it: *webrtc.DataChannel.
 type textSender interface{ SendText(string) error }
@@ -66,11 +76,26 @@ type control struct {
 	// newest report of what the processing is doing, not yet taken.
 	want   atomic.Pointer[dsp.Settings]
 	dspOut chan voiceipc.DSP
+
+	// down decides how many slots the downlink carries (M36a), and adapted is what it found, asked for as the
+	// audio kind's cap, or nil while it carries every slot the person allows. downOut holds the newest
+	// report of it not yet taken, and reported the last one handed over. fixed leaves the SFU uncapped
+	// whatever the controller says: a test's call without M36a.
+	down     *downlink.Controller
+	adapted  *int
+	downOut  chan voiceipc.Downlink
+	reported *voiceipc.Downlink
+	fixed    bool
+	// watching is closed by stop, which ends watch.
+	watching chan struct{}
+	stopOnce sync.Once
 }
 
 func newControl(processing dsp.Settings) *control {
 	c := &control{sources: map[uint32]string{}, seen: map[uint32]string{}, drop: map[string]bool{},
-		speakingOut: make(chan voiceipc.Speaking, 1), dspOut: make(chan voiceipc.DSP, 1)}
+		speakingOut: make(chan voiceipc.Speaking, 1), dspOut: make(chan voiceipc.DSP, 1),
+		down: downlink.New(Slots, time.Now()), downOut: make(chan voiceipc.Downlink, 1),
+		watching: make(chan struct{})}
 	c.want.Store(&processing)
 	c.muted.Store(&map[uint32]bool{})
 	return c
@@ -94,9 +119,57 @@ func (c *control) onReady() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ready = true
-	if len(c.drop) > 0 || c.cap != nil {
+	if len(c.drop) > 0 || c.cap != nil || c.adapted != nil {
 		c.sendSubscribeLocked()
 	}
+}
+
+// watch reads the downlink's controller every downlinkEvery until the call stops, and asks the SFU for
+// what it decided.
+func (c *control) watch() {
+	t := time.NewTicker(downlinkEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.watching:
+			return
+		case <-t.C:
+			c.onDownlink(c.down.Report())
+		}
+	}
+}
+
+// onDownlink takes the controller's decision: a new cap is asked for, and the report handed over when the
+// cap or whether it can be measured has changed. The loss and the queue in it are as they were then.
+func (c *control) onDownlink(r downlink.Report) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rep := voiceipc.Downlink{Streams: r.Cap, Capped: r.Capped, Loss: math.Round(r.Loss*1000) / 1000,
+		QueueMs: int(r.Queue / time.Millisecond), Measurable: r.Measurable}
+	if c.fixed {
+		rep.Streams, rep.Capped = min(Slots, capOf(c.cap)), false
+	}
+	if c.reported == nil || c.reported.Streams != rep.Streams || c.reported.Capped != rep.Capped ||
+		c.reported.Measurable != rep.Measurable {
+		c.reported = &rep
+		latest(c.downOut, rep)
+	}
+	var adapted *int
+	if rep.Capped {
+		adapted = &rep.Streams
+	}
+	if (adapted == nil) != (c.adapted == nil) || adapted != nil && *adapted != *c.adapted {
+		c.adapted = adapted
+		c.sendSubscribeLocked()
+	}
+}
+
+// capOf is how many slots a cap allows: all of them when it is nil.
+func capOf(cap *int) int {
+	if cap == nil {
+		return Slots
+	}
+	return *cap
 }
 
 // onSlots takes the SFU's slot map, whole.
@@ -173,6 +246,8 @@ func (c *control) subscribe(s voiceipc.Subscribe) {
 		c.drop[u] = true
 	}
 	c.cap = s.Cap
+	// The person's cap is the downlink's ceiling: it never asks for more.
+	c.down.SetCeiling(min(capOf(s.Cap), Slots))
 	c.remuteLocked()
 	c.sendSubscribeLocked()
 }
@@ -196,6 +271,9 @@ func (c *control) sendSubscribeLocked() {
 	}
 	m := voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: []string{}, Drop: make([]string, 0, len(c.drop)),
 		Cap: c.cap}
+	if c.adapted != nil {
+		m.Caps = &voiceproto.Caps{Audio: c.adapted}
+	}
 	for u := range c.drop {
 		m.Drop = append(m.Drop, u)
 	}
@@ -237,6 +315,7 @@ func (c *control) stop() {
 	if c == nil {
 		return
 	}
+	c.stopOnce.Do(func() { close(c.watching) })
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.timer != nil {

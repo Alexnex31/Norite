@@ -41,6 +41,7 @@ type fakeCall struct {
 	devices  chan voiceipc.Devices
 	speaking chan voiceipc.Speaking
 	dsp      chan voiceipc.DSP
+	downlink chan voiceipc.Downlink
 	closed   chan struct{}
 	// stuck makes Close block for ever, as a library stuck in C would.
 	stuck bool
@@ -53,7 +54,7 @@ type fakeCall struct {
 
 func newFakeCall() *fakeCall {
 	return &fakeCall{ready: make(chan struct{}), ended: make(chan string, 1), devices: make(chan voiceipc.Devices, 1),
-		speaking: make(chan voiceipc.Speaking, 1), dsp: make(chan voiceipc.DSP, 1), closed: make(chan struct{})}
+		speaking: make(chan voiceipc.Speaking, 1), dsp: make(chan voiceipc.DSP, 1), downlink: make(chan voiceipc.Downlink, 1), closed: make(chan struct{})}
 }
 
 func (c *fakeCall) Offer(ctx context.Context) (string, error) {
@@ -83,6 +84,7 @@ func (c *fakeCall) Devices() <-chan voiceipc.Devices {
 }
 func (c *fakeCall) Speaking() <-chan voiceipc.Speaking { return c.speaking }
 func (c *fakeCall) DSP() <-chan voiceipc.DSP           { return c.dsp }
+func (c *fakeCall) Downlink() <-chan voiceipc.Downlink { return c.downlink }
 func (c *fakeCall) Subscribe(s voiceipc.Subscribe) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -237,7 +239,8 @@ func TestTheAnswerAndTheRightsReachTheCall(t *testing.T) {
 	require.Equal(t, []voiceipc.Rights{{Send: false, Hear: true}, {Send: true, Hear: false}}, call.rights)
 }
 
-// Who is speaking and what the processing is doing reach the daemon, and whom the person mutes, how they
+// Who is speaking, what the processing is doing and what the downlink carries (M36a) reach the daemon, and
+// whom the person mutes, how they
 // want the microphone processed (M34) and how it is let through (M35) reach the call, in order.
 func TestTheCallsControlCrossesThePipes(t *testing.T) {
 	call := newFakeCall()
@@ -259,6 +262,14 @@ func TestTheCallsControlCrossesThePipes(t *testing.T) {
 	var dsp voiceipc.DSP
 	require.NoError(t, ipc.Decode(f, &dsp))
 	require.Equal(t, voiceipc.DSP{State: voiceipc.DSPRunning, NoiseSuppression: true}, dsp)
+
+	capped := voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.09, QueueMs: 120, Measurable: true}
+	call.downlink <- capped
+	f = d.next()
+	require.Equal(t, voiceipc.OpDownlink, f.Op)
+	var dl voiceipc.Downlink
+	require.NoError(t, ipc.Decode(f, &dl))
+	require.Equal(t, capped, dl)
 
 	two := 2
 	d.send(voiceipc.OpSubscribe, voiceipc.Subscribe{Drop: []string{"42"}, Cap: &two})

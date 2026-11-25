@@ -78,6 +78,11 @@ func TestEveryFrameIsTheContracts(t *testing.T) {
 		{"the DSP starting", OpDSP, DSP{State: DSPStarting}, true},
 		{"the DSP running", OpDSP, DSP{State: DSPRunning, EchoCancellation: true, AutoGain: true}, true},
 		{"the DSP failed", OpDSP, DSP{State: DSPFailed, Reason: strings.Repeat("r", MaxReason)}, true},
+		{"the downlink capped", OpDownlink, Downlink{Streams: 2, Capped: true, Loss: 0.09, QueueMs: 140,
+			Measurable: true}, true},
+		{"the downlink unmeasured", OpDownlink, Downlink{Streams: 3}, true},
+		{"the downlink at its bounds", OpDownlink, Downlink{Streams: MaxSlots, Loss: 1, QueueMs: MaxQueueMs,
+			Measurable: true}, true},
 		{"join", OpJoin, Join{Loopback: true, Input: Input{Mode: InputVoice}}, false},
 		{"join by push-to-talk", OpJoin, Join{Input: Input{Mode: InputPushToTalk}}, false},
 		{"input", OpInput, Input{Mode: InputPushToTalk, Held: true}, false},
@@ -144,6 +149,14 @@ func TestTheContractAndTheChecksRefuseTheSameThings(t *testing.T) {
 		{"a DSP failed saying nothing", OpDSP, DSP{State: DSPFailed}},
 		{"a reason for a DSP running", OpDSP, DSP{State: DSPRunning, Reason: "r"}},
 		{"a DSP reason past the bound", OpDSP, DSP{State: DSPFailed, Reason: strings.Repeat("r", MaxReason+1)}},
+		{"more streams than slots", OpDownlink, Downlink{Streams: MaxSlots + 1}},
+		{"negative streams", OpDownlink, Downlink{Streams: -1}},
+		{"a loss past all", OpDownlink, Downlink{Streams: 3, Loss: 1.5}},
+		{"a negative loss", OpDownlink, Downlink{Streams: 3, Loss: -0.1}},
+		{"a queue past the bound", OpDownlink, Downlink{Streams: 3, QueueMs: MaxQueueMs + 1}},
+		{"a negative queue", OpDownlink, Downlink{Streams: 3, QueueMs: -1}},
+		{"a cap nothing measured", OpDownlink, Downlink{Streams: 2, Capped: true}},
+		{"a cap of nobody", OpDownlink, Downlink{Streams: 0, Capped: true, Measurable: true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -252,6 +265,7 @@ func TestTheOpsAreTheContracts(t *testing.T) {
 	want := map[int]string{int(OpHello): "Hello", int(OpOffer): "Offer", int(OpState): "State",
 		int(OpDevices): "Devices", int(OpJoin): "Join", int(OpAnswer): "Answer", int(OpLeave): "Leave",
 		int(OpRights): "RightsFrame", int(OpSpeaking): "SpeakingFrame", int(OpDSP): "DSPFrame",
+		int(OpDownlink):  "DownlinkFrame",
 		int(OpSubscribe): "SubscribeFrame", int(OpProcessing): "ProcessingFrame", int(OpInput): "InputFrame"}
 	require.Equal(t, want, got)
 }

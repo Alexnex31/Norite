@@ -108,9 +108,11 @@ type Event struct {
 	Offer   *voiceipc.Offer
 	State   *voiceipc.State
 	Devices *voiceipc.Devices
-	// Speaking and DSP are M34's: who speaks, and what the processing is doing.
+	// Speaking and DSP are M34's: who speaks, and what the processing is doing. Downlink is M36a's: how
+	// many people the downlink carries.
 	Speaking *voiceipc.Speaking
 	DSP      *voiceipc.DSP
+	Downlink *voiceipc.Downlink
 }
 
 // Worker is one running worker.
@@ -549,6 +551,15 @@ func (w *Worker) decode(f gatewayproto.Frame) (Event, error) {
 			return Event{}, broke(err.Error())
 		}
 		return Event{DSP: &d}, nil
+	case voiceipc.OpDownlink:
+		var d voiceipc.Downlink
+		if err := ipc.Decode(f, &d); err != nil {
+			return Event{}, broke(err.Error())
+		}
+		if err := d.Check(); err != nil {
+			return Event{}, broke(err.Error())
+		}
+		return Event{Downlink: &d}, nil
 	}
 	return Event{}, broke(fmt.Sprintf("op %d, which a worker does not send after HELLO", f.Op))
 }

@@ -82,6 +82,9 @@ type Options struct {
 	// subscribe is what a test's harness subscribes to as soon as the answer is applied, before the SFU says
 	// ready, as the daemon does with the local mutes it keeps from call to call.
 	subscribe *voiceipc.Subscribe
+	// fixedCap leaves the SFU filling every slot whatever the downlink carries: a test's call without M36a's
+	// controller, as fixedBitrate is one without M31's.
+	fixedCap bool
 }
 
 // Session is one call's connection.
@@ -176,8 +179,10 @@ func New(join voiceipc.Join, opts Options) (*Session, error) {
 	}
 	// The transport-wide sequence number, which the SFU's feedback reports each packet's arrival by (M31).
 	// The sender writes it itself, as it writes the audio level, and notes when each packet left: there is
-	// one stream, so the number is the stream's own count.
-	for _, uri := range []string{voiceproto.AudioLevelURI, sdp.TransportCCURI} {
+	// one stream, so the number is the stream's own count. The SFU writes its own, and abs-send-time, on what
+	// it sends the slots, which the downlink is measured by (M36a): the same id in both directions, each
+	// hop's own count.
+	for _, uri := range []string{voiceproto.AudioLevelURI, sdp.TransportCCURI, sdp.ABSSendTimeURI} {
 		if err := engine.RegisterHeaderExtension(
 			webrtc.RTPHeaderExtensionCapability{URI: uri}, webrtc.RTPCodecTypeAudio,
 		); err != nil {
@@ -225,6 +230,7 @@ func New(join voiceipc.Join, opts Options) (*Session, error) {
 		codecDone: make(chan struct{}), dspDone: make(chan struct{}),
 		bitrate: opus.DefaultEncoderOptions().Bitrate,
 		cc:      newController(time.Now(), opus.DefaultEncoderOptions().Bitrate)}
+	s.ctl.fixed = opts.fixedCap
 	s.Input(join.Input)
 	if opts.Device != nil {
 		s.devs = newDevices(func(why string, by voiceipc.Devices) { s.endFor(why, &by) })
@@ -544,6 +550,8 @@ func (s *Session) message(b []byte) {
 			close(s.ready)
 			if s.opts.Device != nil {
 				go s.runMedia()
+				// Without a device the slots are drained and nothing is measured (trackArrived).
+				go s.ctl.watch()
 			}
 		})
 	case voiceproto.OpSlots:
@@ -612,6 +620,15 @@ func (s *Session) DSP() <-chan voiceipc.DSP {
 		return nil
 	}
 	return s.ctl.dspOut
+}
+
+// Downlink delivers how many people the downlink carries each time that changes, the newest only (M36a). A
+// session with no device measures nothing and says nothing.
+func (s *Session) Downlink() <-chan voiceipc.Downlink {
+	if s.opts.Device == nil {
+		return nil
+	}
+	return s.ctl.downOut
 }
 
 // Subscribe is whom the person does not want to hear, and how many people at once (M34).

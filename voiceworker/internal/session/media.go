@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/Alexnex31/Norite/daemon/voiceipc"
@@ -300,6 +301,7 @@ func (m *media) attach(tr remote) {
 	// Not under mu, which a stuck decode holds: a track arriving then would wait for ever, unread.
 	m.attachMu.Lock()
 	var sl *slot
+	index := m.attached
 	if m.attached < len(m.slots) {
 		sl = m.slots[m.attached]
 		m.attached++
@@ -309,8 +311,14 @@ func (m *media) attach(tr remote) {
 		drain(tr.tr)
 		return
 	}
-	m.receive(tr.tr, audioLevelID(tr.rcv.GetParameters().HeaderExtensions), sl)
+	exts := tr.rcv.GetParameters().HeaderExtensions
+	m.receive(tr.tr, receivedIDs{level: audioLevelID(exts), wide: extensionID(exts, sdp.TransportCCURI),
+		sendTime: extensionID(exts, sdp.ABSSendTimeURI)}, index, sl)
 }
+
+// receivedIDs are the extensions a slot's packets carry, each zero when the answer left it out: the audio
+// level, and the downlink's transport-wide number and send time (M36a).
+type receivedIDs struct{ level, wide, sendTime uint8 }
 
 // leadFrame is a frame the gate kept back, processed, with its place and whether it held a voice.
 type leadFrame struct {
@@ -688,9 +696,9 @@ func Level(pcm []int16) uint8 {
 	return uint8(min(127, max(0, math.Round(db))))
 }
 
-// receive reads one slot's packets into its jitter buffer until the track ends. level is the audio
-// level's extension id, so the slot can count the packets that carry one.
-func (m *media) receive(tr *webrtc.TrackRemote, level uint8, sl *slot) {
+// receive reads slot index's packets into its jitter buffer until the track ends, counting the packets that
+// carry an audio level, and hands what the SFU wrote for the downlink to its controller (M36a).
+func (m *media) receive(tr *webrtc.TrackRemote, ids receivedIDs, index int, sl *slot) {
 	buf := make([]byte, 1500)
 	var p rtp.Packet
 	for {
@@ -702,16 +710,38 @@ func (m *media) receive(tr *webrtc.TrackRemote, level uint8, sl *slot) {
 			// The SFU writes every packet's sender as its CSRC; one without is not the SFU's.
 			continue
 		}
+		now := time.Now()
 		var lvl rtp.AudioLevelExtension
-		if level != 0 && lvl.Unmarshal(p.GetExtension(level)) == nil {
+		if ids.level != 0 && lvl.Unmarshal(p.GetExtension(ids.level)) == nil {
 			sl.levels.Add(1)
 			sl.loudness.Add(int64(lvl.Level))
 			if lvl.Voice {
 				sl.voiced.Add(1)
 			}
 		}
-		sl.buf.Push(p.CSRC[0], p.SequenceNumber, p.Timestamp, p.Payload, time.Now())
+		if c := m.s.ctl; c != nil {
+			wide, hasWide := extension(&p, ids.wide, 2)
+			sent, hasSent := extension(&p, ids.sendTime, 3)
+			c.down.Packet(index, p.SequenceNumber, uint16(wide), hasWide, sent, hasSent, now) //nolint:gosec // two bytes
+		}
+		sl.buf.Push(p.CSRC[0], p.SequenceNumber, p.Timestamp, p.Payload, now)
 	}
+}
+
+// extension reads the big-endian value of extension id from p, when it is there and size bytes long.
+func extension(p *rtp.Packet, id uint8, size int) (uint32, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	b := p.GetExtension(id)
+	if len(b) != size {
+		return 0, false
+	}
+	var v uint32
+	for _, x := range b {
+		v = v<<8 | uint32(x)
+	}
+	return v, true
 }
 
 // fill is the speakers asking for the next frame: each slot's, mixed.

@@ -14,6 +14,7 @@ import (
 	"github.com/Alexnex31/Norite/backend/voiceproto"
 	"github.com/Alexnex31/Norite/daemon/voiceipc"
 	"github.com/Alexnex31/Norite/voiceworker/internal/audio"
+	"github.com/Alexnex31/Norite/voiceworker/internal/downlink"
 	"github.com/Alexnex31/Norite/voiceworker/internal/dsp"
 	"github.com/Alexnex31/Norite/voiceworker/internal/jitter"
 	"github.com/Alexnex31/Norite/voiceworker/internal/opus"
@@ -200,4 +201,79 @@ func TestASubscriptionWaitsForTheSFUsReady(t *testing.T) {
 	require.Equal(t, []string{string(want)}, dc.seen())
 	c.subscribe(voiceipc.Subscribe{Drop: []string{}})
 	require.Len(t, dc.seen(), 2, "a subscribe after ready is sent at once")
+}
+
+// What the downlink carries is asked for as the audio kind's own cap, beside the person's over every kind,
+// and only while it is fewer than the person allows (M36a); the report goes to the daemon when the cap
+// changes, and not for every reading.
+func TestTheDownlinksCapIsAskedForBesideThePersons(t *testing.T) {
+	c := newControl(dsp.AllOn())
+	defer c.stop()
+	dc := &sends{}
+	c.dc, c.ready = dc, true
+	subscribe := func(capAll, capAudio *int) string {
+		m := voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: []string{}, Drop: []string{}, Cap: capAll}
+		if capAudio != nil {
+			m.Caps = &voiceproto.Caps{Audio: capAudio}
+		}
+		b, err := voiceproto.Encode(m)
+		require.NoError(t, err)
+		return string(b)
+	}
+	report := func() voiceipc.Downlink {
+		select {
+		case d := <-c.downOut:
+			return d
+		default:
+			t.Fatal("no report was handed over")
+			return voiceipc.Downlink{}
+		}
+	}
+
+	c.onDownlink(downlinkReport(3, false, true))
+	require.Equal(t, voiceipc.Downlink{Streams: 3, Measurable: true}, report())
+	require.Empty(t, dc.seen(), "a subscribe for a downlink that carries every slot")
+
+	two := 2
+	c.onDownlink(downlinkReport(2, true, true))
+	require.Equal(t, voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.091, QueueMs: 140, Measurable: true},
+		report())
+	require.Equal(t, []string{subscribe(nil, &two)}, dc.seen())
+
+	// The same decision again asks for nothing and reports nothing.
+	c.onDownlink(downlinkReport(2, true, true))
+	require.Len(t, dc.seen(), 1)
+	select {
+	case d := <-c.downOut:
+		t.Fatalf("a report of nothing new: %+v", d)
+	default:
+	}
+
+	// The person's own change keeps the downlink's cap in the same subscribe.
+	three := 3
+	c.subscribe(voiceipc.Subscribe{Drop: []string{}, Cap: &three})
+	require.Equal(t, subscribe(&three, &two), dc.seen()[1])
+
+	c.onDownlink(downlinkReport(3, false, true))
+	require.Equal(t, subscribe(&three, nil), dc.seen()[2], "a cap lifted is asked for lifted")
+}
+
+// The person's cap is the downlink's ceiling: with one person allowed, the controller never asks for more.
+func TestThePersonsCapIsTheDownlinksCeiling(t *testing.T) {
+	c := newControl(dsp.AllOn())
+	defer c.stop()
+	one := 1
+	c.subscribe(voiceipc.Subscribe{Drop: []string{}, Cap: &one})
+	require.Equal(t, 1, c.down.Report().Cap)
+	c.subscribe(voiceipc.Subscribe{Drop: []string{}})
+	require.Equal(t, Slots, c.down.Report().Cap)
+}
+
+// downlinkReport is a controller's decision as the tests above hand it to the control.
+func downlinkReport(streams int, capped, measurable bool) downlink.Report {
+	r := downlink.Report{Cap: streams, Capped: capped, Measurable: measurable}
+	if capped {
+		r.Loss, r.Queue = 0.0914, 140*time.Millisecond
+	}
+	return r
 }
