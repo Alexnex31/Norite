@@ -598,6 +598,9 @@ that milestone's roadmap entry, commits and ledger entries hold the detail.
   its README. A library's default is a decision made for somebody else's deployment (M27).
 - **A deferral repeated from a comment is not evidence** (M7, M19): two of M7's three were closed by reading
   the code they described.
+- **A plan lists every decision it makes, one by one, each with a recommendation and one or two real
+  alternatives and what each costs** (M36a). A decision reported without its alternatives reads as already
+  taken, and the author cannot choose.
 
 **Proving it**
 - **Prove a guard by removing it**: watch a named test fail, put it back, and check that the mutation landed.
