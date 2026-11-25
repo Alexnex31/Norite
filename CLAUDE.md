@@ -587,7 +587,9 @@ agent never creates a `v*` tag or bumps a version.**
   after 3 to 6 s, sent as the subscribe's `caps.audio` beside the person's `cap`, and `norite voice status`
   says "Limited to 2 streams by your connection." Its manual pass, four accounts in one VM through TURN,
   found the controller cutting on an open link after every silence past 32 s, abs-send-time's half-period,
-  fixed. Windows was not walked.
+  fixed. Windows was not walked. Its `/code-review` found nine things, all fixed, chiefly a cap kept in the
+  status of a call lost, a send time overflowing after nearly ten hours, and a verdict made against a cap the
+  person had changed since.
 
 ## What keeps coming back
 

@@ -2890,6 +2890,16 @@ of this section.
     downlink cut once, for about two seconds, and held every slot afterwards. A cap of one set under the
     limit read "You hear one person at a time" with no limit named, and lifting it gave back the link's two
     without a loss. Windows was not walked: the line is the same Go on every OS.
+  - **`/code-review high` on the whole branch found nine things, all fixed.** In the controller: a send
+    time in nanoseconds passed int64 after 9.8 hours of call and cut a slot nothing undid; a cut whose queue
+    took longer to settle than the spacing cut a second slot before the first was judged; the person's cap
+    changed during a try left its verdict to cut from the new cap, so a try at three that failed under a new
+    two went to one; and a ring entry never written read as number 0, lost. In the daemon, `clearCall`
+    cleared every field of a call but the downlink, so a capped call lost said "Limited to 2 streams" while
+    it waited to be joined again: four lists of those fields had been kept, and the downlink went into
+    three. The rest were the SFU restating `noSubscription`, a comment claiming a failed write spends no
+    number, and a queue scanned twice per packet. The legs that matter ran again in the VM on the fixes,
+    with bob's worker killed while capped: its status said nothing of a cap while the call was joined again.
 - **M37 — Voice deployment opt-out**: the Instance Admin config toggle (also added to
   `norite instance init`, extending M2/M10), voice+text channels degrade to text-only,
   voice UI is hidden entirely (not grayed out) in CLI/TUI/GUI when disabled. Done when: an instance with
