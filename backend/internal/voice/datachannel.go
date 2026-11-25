@@ -171,7 +171,9 @@ func (c *conn) onSubscribe(b []byte) error {
 	if len(m.Pin) > voiceproto.MaxSubscribeList || len(m.Drop) > voiceproto.MaxSubscribeList {
 		return refusalf("subscribe names more than %d users", voiceproto.MaxSubscribeList)
 	}
-	sub := subscription{drop: map[snowflake.ID]bool{}, cap: -1, audioCap: -1, videoCap: -1}
+	// From noSubscription, so that a cap the message leaves out is none, -1, never a zero that fills nothing.
+	sub := noSubscription
+	sub.drop = map[snowflake.ID]bool{}
 	for _, s := range m.Pin {
 		id, err := snowflake.Parse(s)
 		if err != nil {
@@ -195,17 +197,17 @@ func (c *conn) onSubscribe(b []byte) error {
 		sub.cap = *m.Cap
 	}
 	if m.Caps != nil {
-		for _, c := range []struct {
+		for _, kind := range []struct {
 			n  *int
 			to *int
 		}{{m.Caps.Audio, &sub.audioCap}, {m.Caps.Video, &sub.videoCap}} {
-			if c.n == nil {
+			if kind.n == nil {
 				continue
 			}
-			if *c.n < 0 {
+			if *kind.n < 0 {
 				return refusalf("a cap is not negative")
 			}
-			*c.to = *c.n
+			*kind.to = *kind.n
 		}
 	}
 	c.mu.Lock()

@@ -4,8 +4,10 @@
 package downlink
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -405,13 +407,15 @@ func TestWhatIsNotWrittenIsNotMeasured(t *testing.T) {
 // abs-send-time wraps every 64 s, and a room where nobody speaks sends nothing. Read from the last send time
 // alone, a silence past 32 s read as a queue of 64 s, which cut the first slot three people spoke into
 // afterwards (M36a's manual pass), and each silence added 64 s more. A silence is no queue, however long,
-// and a queue that comes after one is still seen.
+// and a queue that comes after one is still seen. The longest silences put the call past ten hours, where
+// the send time in nanoseconds once passed int64 and read as a queue of years.
 func TestASilenceIsNoQueue(t *testing.T) {
 	s := newSim(t, 3, 3, 1)
 	s.run(5 * time.Second)
-	for _, quiet := range []time.Duration{31, 33, 40, 63, 64, 65, 100, 200, 3600} {
+	for _, quiet := range []time.Duration{31, 33, 40, 63, 64, 65, 100, 200, 3600, 10 * 3600, 30 * 3600} {
 		s.silent = true
-		s.run(quiet * time.Second)
+		s.run(time.Second) // what is still in flight arrives
+		s.at += (quiet - 1) * time.Second
 		s.silent = false
 		s.run(3 * time.Second)
 		if r := s.c.Report(); len(s.caps) != 0 || r.Queue > 10*time.Millisecond {
@@ -422,6 +426,90 @@ func TestASilenceIsNoQueue(t *testing.T) {
 	s.run(10 * time.Second)
 	if r := s.c.Report(); r.Cap != 2 {
 		t.Fatalf("after the silences, a link that carries two slots left the cap at %d", r.Cap)
+	}
+}
+
+// Each change is judged before the next is made. A cut whose queue was deep took longer to settle than the
+// spacing, and in between the loss it had acted on cut a second slot before the first was judged. No change
+// is made while another awaits its verdict, over links whose queues are deep and lose too. A verdict's own
+// change, a cut undone or a try taken back, is made once the judgement is over.
+func TestEveryChangeIsJudgedBeforeTheNext(t *testing.T) {
+	for _, depth := range []time.Duration{300 * time.Millisecond, 800 * time.Millisecond, 1500 * time.Millisecond} {
+		for _, rate := range []float64{300_000, 200_000} {
+			for _, loss := range []float64{0.02, 0.08} {
+				link := fmt.Sprintf("%.0f kbit/s with a %v queue, losing %.0f%%", rate/1000, depth, 100*loss)
+				seeds(t, 20, func(t *testing.T, seed uint64) {
+					s := newSim(t, 3, 3, seed)
+					changes := 0
+					s.c.trace = func(format string, _ ...any) {
+						if strings.Contains(format, "->") {
+							changes++
+							if s.c.judging != judgeNone {
+								t.Fatalf("%s: a change made while the one before awaits its verdict", link)
+							}
+						}
+					}
+					s.loss = loss
+					s.run(5 * time.Second) // open, so the windows are full when the link fills
+					s.maxQueue, s.rate = depth, rate
+					s.run(40 * time.Second)
+					if changes < 2 {
+						t.Fatalf("%s: %d changes, too few to judge any", link, changes)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A person's cap changed while a try is judged ends the judgement. Judged on, a try at three that failed
+// under a person's new two cut from two, and the link was left at one. The same cap set again, as every
+// subscribe sets it, ends nothing.
+func TestACeilingChangedUnderATryKeepsTheLink(t *testing.T) {
+	seeds(t, 10, func(t *testing.T, seed uint64) {
+		s := newSim(t, 3, 3, seed)
+		s.rate = 360_000
+		s.run(10 * time.Second)
+		for end := s.at + 60*time.Second; s.c.judging != judgeTry && s.at < end; {
+			s.run(frame)
+		}
+		if s.c.judging != judgeTry {
+			t.Fatalf("no try in a minute on a link that carries two")
+		}
+		// The same ceiling again, as a local mute's subscribe sets it, is no change.
+		s.c.SetCeiling(3)
+		if s.c.judging != judgeTry || s.c.link != 3 {
+			t.Fatalf("the person's cap set again as it was ended the try")
+		}
+		// The try settles and fills a queue, which fails it; the person's cap changes first.
+		for end := s.at + 5*time.Second; !s.c.judgeSet && s.at < end; {
+			s.run(frame)
+		}
+		s.c.queueSeen = true
+		s.c.SetCeiling(2)
+		before := len(s.caps)
+		s.run(10 * time.Second)
+		for _, c := range s.caps[before:] {
+			if c.cap != 2 {
+				t.Fatalf("a try under a person's two took the cap to %d at %v", c.cap, c.at)
+			}
+		}
+		s.c.SetCeiling(3)
+		if r := s.c.Report(); r.Cap != 2 {
+			t.Fatalf("the person's cap lifted, the cap is %d where the link carries two", r.Cap)
+		}
+	})
+}
+
+// A number never seen is not one lost: the first the listener hears may come after some the SFU sent.
+func TestANumberNeverSeenIsNotLost(t *testing.T) {
+	start := time.Now()
+	c := New(3, start)
+	for n := range 140 {
+		c.Packet(n%3, uint16(n/3), uint16(5+n), true, 0, false, start.Add(time.Duration(n)*7*time.Millisecond))
+	}
+	if r := c.Report(); r.Loss != 0 {
+		t.Fatalf("numbers from 5 on, none lost, read as %.3f lost", r.Loss)
 	}
 }
 

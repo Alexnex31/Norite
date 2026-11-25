@@ -216,6 +216,28 @@ func TestALostConnectionsCallIsJoinedAgain(t *testing.T) {
 	require.NotNil(t, last, "the call joined again is not the one to join after a restart")
 }
 
+// A call its downlink capped and then lost leaves no cap behind: not while it waits to be joined again, and
+// not once that is given up. clearCall cleared every field of a call but the downlink (M36a's /code-review),
+// so the status said "Limited to 2 streams" of a call that was not there.
+func TestALostCallLeavesNoDownlinkCap(t *testing.T) {
+	rejoinFast(t)
+	rejoinBackoff = []time.Duration{time.Hour}
+	srv := &rejoinServer{}
+	v := rejoinVoice(t, "downlinklost", srv, &crumbs{}, standinMarkVariable+"="+filepath.Join(t.TempDir(), "mark"))
+	_, err := v.Join(context.Background(), "1001", ipc.VoiceAllOn())
+	require.NoError(t, err)
+	waitState(t, v, func(st ipc.VoiceStatus) bool { return st.Downlink != nil }, "the call was never capped")
+	srv.setConnected(false) // so that the rejoin waits, and its status can be read
+
+	st := waitState(t, v, func(st ipc.VoiceStatus) bool {
+		return st.State == ipc.VoiceJoining && st.Rejoin != nil
+	}, "the lost call is not waiting to be joined again")
+	require.Nil(t, st.Downlink, "a call waiting to be joined again kept its downlink's cap")
+	left := v.Leave()
+	require.Equal(t, ipc.VoiceIdle, left.State)
+	require.Nil(t, left.Downlink, "a rejoin given up kept the downlink's cap")
+}
+
 // A session the instance no longer holds ends its call there. The call waits for the instance to be
 // reachable on the new session, starting no worker before, and is joined again once it is (M36's D8).
 func TestALostSessionsCallIsJoinedAgainOnceTheInstanceIsBack(t *testing.T) {

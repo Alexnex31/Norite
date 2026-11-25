@@ -171,8 +171,10 @@ func (s *slot) write(src *source, p *rtp.Packet, level []byte, now time.Time) {
 	// the SFU sends this connection, whichever slot, and when it was sent. A packet a speaker's uplink lost
 	// never reaches here, so it takes no number, and a gap in them is this hop's alone, where the sequence
 	// numbers rewritten above add both hops' losses together. Taken last, past every check that drops a
-	// packet, so that only a packet written takes one. Slots are written from their senders' goroutines, so
-	// two numbers can reach the listener swapped, which it allows for.
+	// packet, so that a packet dropped here takes none. A write that then fails has spent its number, which
+	// the listener reads as its downlink's loss: it cannot be taken after, since it is in the header written.
+	// Slots are written from their senders' goroutines, so two numbers can reach the listener swapped, which
+	// it allows for.
 	if b.wideID != 0 {
 		n := uint16(s.conn.downlink.Add(1) - 1) //nolint:gosec // the extension's 16 bits wrap, as they are meant to
 		s.wide = [2]byte{byte(n >> 8), byte(n)}

@@ -160,6 +160,8 @@ type Controller struct {
 	// stood at then.
 	standingSince, standingAt time.Duration
 	standing                  bool
+	// least is the standing queue as the last send time left it, which decide reads rather than scan again.
+	least time.Duration
 
 	// Slot activity: each slot's newest arrivals, with their sequence numbers.
 	slotAt [Slots][slotRing]slotArrival
@@ -198,14 +200,37 @@ const (
 // New starts at ceiling, every slot the person allows: a call starts as it would without the controller.
 func New(ceiling int, now time.Time) *Controller {
 	ceiling = min(max(ceiling, 0), Slots)
-	return &Controller{base: now, ceiling: ceiling, cap: ceiling, link: Slots, hold: minHold}
+	c := &Controller{base: now, ceiling: ceiling, cap: ceiling, link: Slots, hold: minHold}
+	c.forget()
+	return c
+}
+
+// forget empties the ring of numbers. An entry holds no number until one is written there: the zero value
+// would read as number 0, lost.
+func (c *Controller) forget() {
+	for i := range c.nums {
+		c.nums[i] = number{n: math.MinInt64}
+	}
 }
 
 // SetCeiling is the person's cap changing: the cap is the fewer of it and what the link carries.
 func (c *Controller) SetCeiling(ceiling int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ceiling = min(max(ceiling, 0), Slots)
+	ceiling = min(max(ceiling, 0), Slots)
+	if ceiling == c.ceiling {
+		// Every subscribe the person sends sets it, a local mute's too: one that leaves it alone leaves the
+		// controller alone.
+		return
+	}
+	c.ceiling = ceiling
+	// A change still being judged is judged no further: its verdict would move the cap from the person's,
+	// not from what was tried, and a try at three under a person's two that failed left the link at one. A
+	// try is taken back, since nothing showed the link carries it; a cut stands, until a try finds otherwise.
+	if c.judging == judgeTry {
+		c.link--
+	}
+	c.judging, c.queueSeen, c.clean = judgeNone, false, false
 	c.cap = min(c.link, c.ceiling)
 }
 
@@ -257,7 +282,7 @@ func (c *Controller) number(wide uint16) {
 	case n > c.newest+ring/2:
 		// A jump forward nothing explains: the numbering started again. Everything before is forgotten,
 		// rather than counted as half a ring lost.
-		c.nums = [ring]number{}
+		c.forget()
 		c.newest = n
 		c.nums[idx(n)] = number{n: n, received: true}
 		c.judgeSet = false
@@ -290,7 +315,8 @@ func (c *Controller) delay(sendTime uint32, at time.Duration) {
 	expect := c.sentExt + int64((at-c.timedAt).Seconds()*(1<<18))
 	d := int32((sendTime-uint32(expect))<<8) >> 8 //nolint:gosec // abs-send-time's 24 bits' signed distance
 	c.sentExt, c.timedAt = expect+int64(d), at
-	sent := time.Duration(c.sentExt * int64(time.Second) >> 18)
+	// Whole seconds and the fraction apart: in one product the nanoseconds pass int64 after 9.8 hours.
+	sent := time.Duration(c.sentExt>>18)*time.Second + time.Duration((c.sentExt&(1<<18-1))*int64(time.Second)>>18)
 	oneWay := at - sent
 	if !c.haveBase || at-c.half > baseWindow/2 {
 		c.minPrev, c.minNow, c.half = c.minNow, oneWay, at
@@ -305,7 +331,9 @@ func (c *Controller) delay(sendTime uint32, at time.Duration) {
 	c.arrNext = (c.arrNext + 1) % recent
 	c.arrN = min(c.arrN+1, recent)
 	// Until a change has settled, what stands is the queue from before it, still arriving.
-	if sq := c.standingQueue(); sq > fullQueue && (!c.changed || at-c.changedAt >= c.settledAt) {
+	sq := c.standingQueue()
+	c.least = sq
+	if sq > fullQueue && (!c.changed || at-c.changedAt >= c.settledAt) {
 		if !c.standing || sq < c.standingAt-draining {
 			c.standing, c.standingSince, c.standingAt = true, at, sq
 		}
@@ -392,8 +420,14 @@ func (c *Controller) decide(at time.Duration) {
 	if c.ceiling == 0 {
 		return
 	}
-	queue := c.standingQueue()
-	if c.judging != judgeNone && c.judgeSet {
+	queue := c.least
+	// A change is judged before anything else is decided. Until it has settled there is nothing to judge
+	// it on, and what arrives is still the queue and the loss it acted on: read again, they cut a second slot
+	// before the first was judged, once a queue past 600 ms made settling outlast the spacing.
+	if c.judging != judgeNone {
+		if !c.judgeSet {
+			return
+		}
 		if queue > fullQueue {
 			c.queueSeen = true
 		}

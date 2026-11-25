@@ -730,11 +730,9 @@ func (v *Voice) join(ctx context.Context, channel string, req ipc.VoiceJoinReque
 	}
 	v.current = c
 	asked := processing
-	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceJoining, channel, "", &asked
-	v.status.EndedInCall = false
-	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Downlink = nil, nil, nil
-	v.status.Input = &ipc.VoiceInputStatus{Mode: req.Mode, Key: req.Key}
+	v.status.State, v.status.Channel, v.status.Reason, v.status.EndedInCall = ipc.VoiceJoining, channel, "", false
+	clearCall(&v.status)
+	v.status.Processing, v.status.Input = &asked, &ipc.VoiceInputStatus{Mode: req.Mode, Key: req.Key}
 	if rj == nil {
 		v.status.Rejoin = nil
 	}
@@ -1299,9 +1297,8 @@ func (v *Voice) ended(c *call, why string, by *voiceipc.Devices) {
 	// not lost, and the status says nothing more of any rejoin it came from.
 	v.crumb, v.status.Rejoin = nil, nil
 	v.status.EndedInCall = v.status.State == ipc.VoiceInCall
-	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceIdle, "", reason(why), nil
-	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Downlink, v.status.Input = nil, nil, nil, nil
+	v.status.State, v.status.Channel, v.status.Reason = ipc.VoiceIdle, "", reason(why)
+	clearCall(&v.status)
 	if by != nil {
 		v.status.Microphone, v.status.Speakers = statusDevices(*by)
 	}
@@ -1389,10 +1386,12 @@ func (v *Voice) leftNothing() {
 	clearCall(&v.status)
 }
 
-// clearCall clears what a status says of a call, for a status with none.
+// clearCall clears what a status says of a call, for a status with none. It is the one list of those
+// fields: every end and every join clears through it, and a field a call adds goes here. While they were four
+// lists, the downlink (M36a) went into three, and a lost call's status still said it was capped.
 func clearCall(st *ipc.VoiceStatus) {
 	st.Processing, st.Microphone, st.Speakers, st.Rights = nil, nil, nil, nil
-	st.Speaking, st.DSP, st.Input = nil, nil, nil
+	st.Speaking, st.DSP, st.Input, st.Downlink = nil, nil, nil, nil
 }
 
 // leaveCurrent ends the call there is, if any, and leaves the status alone otherwise: a join, which sets
@@ -1415,9 +1414,8 @@ func (v *Voice) leave(c *call, why string) ipc.VoiceStatus {
 	}
 	v.current = nil
 	v.status.EndedInCall = v.status.State == ipc.VoiceInCall
-	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceIdle, "", why, nil
-	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Downlink, v.status.Input = nil, nil, nil, nil
+	v.status.State, v.status.Channel, v.status.Reason = ipc.VoiceIdle, "", why
+	clearCall(&v.status)
 	w := c.worker
 	// A call left is not joined again, unless the daemon is what is stopping (M36's D6): that keeps the
 	// breadcrumb, for the start that follows a restart.

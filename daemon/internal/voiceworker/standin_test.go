@@ -342,6 +342,20 @@ func standin(mode string) int {
 					send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 3, Loss: 0.01, Measurable: true})
 				}
 			}
+			if mode == "downlinklost" {
+				// Its first call is capped by its downlink, then its connection is lost (M36a's /code-review):
+				// the file named marks that one ran.
+				mark := os.Getenv(standinMarkVariable)
+				if _, err := os.Stat(mark); err != nil {
+					_ = os.WriteFile(mark, nil, 0o600)
+					send(voiceipc.OpDevices, dev(voiceipc.DeviceOpen, voiceipc.DeviceOpen, ""))
+					send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.09, Measurable: true})
+					time.Sleep(500 * time.Millisecond)
+					send(voiceipc.OpState, voiceipc.State{State: voiceipc.StateEnded,
+						Reason: "the connection to the voice server failed", Lost: true})
+					return 0
+				}
+			}
 			if mode == "downlinkbadly" { // a cap that nothing measured
 				time.Sleep(100 * time.Millisecond)
 				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true})
