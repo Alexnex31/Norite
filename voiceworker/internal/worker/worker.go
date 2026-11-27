@@ -51,9 +51,10 @@ type Call interface {
 	// the newest only (M34). DSP is nil for a call with no devices.
 	Speaking() <-chan voiceipc.Speaking
 	DSP() <-chan voiceipc.DSP
-	// Downlink delivers how many people the downlink carries each time that changes, the newest only
-	// (M36a), or is nil for a call with no devices.
+	// Downlink delivers what the downlink carries, and Sending what the voice server asks the call to send
+	// at, each time that changes, the newest only (M36a), or is nil for a call with no devices.
 	Downlink() <-chan voiceipc.Downlink
+	Sending() <-chan voiceipc.Sending
 	// Subscribe is whom the person does not want to hear and how many people at once, and Processing how
 	// they want the microphone processed (M34), each changed during the call.
 	Subscribe(s voiceipc.Subscribe)
@@ -203,6 +204,10 @@ func (r *run) loop(ctx context.Context) int {
 			}
 		case d := <-call.Downlink():
 			if err := voiceipc.Write(r.out, voiceipc.OpDownlink, d); err != nil {
+				return ExitOK
+			}
+		case s := <-call.Sending():
+			if err := voiceipc.Write(r.out, voiceipc.OpSending, s); err != nil {
 				return ExitOK
 			}
 		case <-ready:

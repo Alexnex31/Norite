@@ -6,6 +6,7 @@ package voice
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -42,6 +43,11 @@ type room struct {
 // selectEvery is how often a room chooses its slots again as loudness changes, and so how quickly a new
 // speaker takes a slot and the speaking indicator follows.
 const selectEvery = 100 * time.Millisecond
+
+// voicesHold is how long after a source last spoke it still counts among the voices a listener's budget is
+// shared over (M36a). Counted from the speaking list alone, every pause between two sentences raised the
+// room's ceiling and the next sentence cut it again, past the slow link first.
+const voicesHold = 5 * time.Second
 
 // incumbency is how much louder than a slot's current sender somebody must be to take it, so two voices
 // near the boundary do not trade the slot back and forth.
@@ -191,6 +197,11 @@ func (r *room) changed() {
 		c.flushSlots()
 		c.flushSpeaking()
 	}
+	// Every connection's, since one held back by sendEvery goes on a later tick that changed nothing else.
+	now := time.Now()
+	for _, c := range r.members() {
+		c.flushSend(now)
+	}
 }
 
 // contain recovers a panic in the room's selection. One connection's state is not a reason to end the
@@ -237,6 +248,7 @@ func (r *room) assignLocked(now time.Time) []*conn {
 			loudness[src] = l
 			if sp {
 				speaking[src.conn.user] = src.conn.userText
+				src.spoke = now
 			}
 		}
 		slices.SortFunc(sources, func(a, b *source) int { return cmp.Compare(a.id, b.id) })
@@ -248,6 +260,9 @@ func (r *room) assignLocked(now time.Time) []*conn {
 			conns = append(conns, c)
 		}
 		slices.SortFunc(conns, func(a, b *conn) int { return cmp.Compare(a.id, b.id) })
+		// What every sender is asked for (M36a): the least any listener's downlink leaves each voice it
+		// hears speaking, and the most any listener's own link loses, one figure for the room.
+		least, worst, budgeted := 0, 0.0, false
 		for _, c := range conns {
 			sub := c.subscription()
 			changed := false
@@ -291,6 +306,20 @@ func (r *room) assignLocked(now time.Time) []*conn {
 			if c.setSlotMap(entries) {
 				changed = true
 			}
+			if budget, loss := c.downlinkOf(); inRoom[c] && (budget > 0 || loss > 0) {
+				voices := 0
+				for _, e := range entries {
+					if src := r.sources[e.Source]; src != nil && now.Sub(src.spoke) < voicesHold {
+						voices++
+					}
+				}
+				if budget > 0 {
+					if per := budget / max(voices, 1); !budgeted || per < least {
+						least, budgeted = per, true
+					}
+				}
+				worst = max(worst, loss)
+			}
 			heard := make([]string, 0, len(speaking))
 			for user, text := range speaking {
 				if !r.excluded[c.user][user] {
@@ -304,6 +333,16 @@ func (r *room) assignLocked(now time.Time) []*conn {
 			if changed {
 				moved = append(moved, c)
 			}
+		}
+		want := voiceproto.Send{Op: voiceproto.OpSend,
+			FECLoss: math.Round(min(worst, voiceproto.MaxRoomLoss)*1000) / 1000}
+		// Never under the floor: nothing a listener reports drops a voice, or makes it worse than that.
+		// One at or past the most a channel's bitrate may be asks nothing of anybody.
+		if budgeted && least < voiceproto.MaxSendBitrate {
+			want.MaxBitrate = max(least, voiceproto.SendFloor)
+		}
+		for _, c := range conns {
+			c.setWant(want)
 		}
 	}
 	for _, src := range r.sources {

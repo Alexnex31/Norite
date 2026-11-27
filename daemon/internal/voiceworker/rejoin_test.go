@@ -218,24 +218,28 @@ func TestALostConnectionsCallIsJoinedAgain(t *testing.T) {
 
 // A call its downlink capped and then lost leaves no cap behind: not while it waits to be joined again, and
 // not once that is given up. clearCall cleared every field of a call but the downlink (M36a's /code-review),
-// so the status said "Limited to 2 streams" of a call that was not there.
-func TestALostCallLeavesNoDownlinkCap(t *testing.T) {
+// so the status said "Limited to 2 streams" of a call that was not there. What its voice was sent at
+// (M36a's revision) goes with it.
+func TestALostCallLeavesNoDownlinkLimit(t *testing.T) {
 	rejoinFast(t)
 	rejoinBackoff = []time.Duration{time.Hour}
 	srv := &rejoinServer{}
 	v := rejoinVoice(t, "downlinklost", srv, &crumbs{}, standinMarkVariable+"="+filepath.Join(t.TempDir(), "mark"))
 	_, err := v.Join(context.Background(), "1001", ipc.VoiceAllOn())
 	require.NoError(t, err)
-	waitState(t, v, func(st ipc.VoiceStatus) bool { return st.Downlink != nil }, "the call was never capped")
+	waitState(t, v, func(st ipc.VoiceStatus) bool { return st.Downlink != nil && st.Sending != nil },
+		"the call was never lowered")
 	srv.setConnected(false) // so that the rejoin waits, and its status can be read
 
 	st := waitState(t, v, func(st ipc.VoiceStatus) bool {
 		return st.State == ipc.VoiceJoining && st.Rejoin != nil
 	}, "the lost call is not waiting to be joined again")
-	require.Nil(t, st.Downlink, "a call waiting to be joined again kept its downlink's cap")
+	require.Nil(t, st.Downlink, "a call waiting to be joined again kept its downlink's limit")
+	require.Nil(t, st.Sending, "a call waiting to be joined again kept what its voice was sent at")
 	left := v.Leave()
 	require.Equal(t, ipc.VoiceIdle, left.State)
-	require.Nil(t, left.Downlink, "a rejoin given up kept the downlink's cap")
+	require.Nil(t, left.Downlink, "a rejoin given up kept the downlink's limit")
+	require.Nil(t, left.Sending, "a rejoin given up kept what its voice was sent at")
 }
 
 // A session the instance no longer holds ends its call there. The call waits for the instance to be

@@ -141,10 +141,11 @@ const maxResumeBytes = 1 << 20
 const DefaultHeartbeatInterval = 41250 * time.Millisecond
 
 const (
-	// maxInboundFrame bounds one client frame. The largest a client sends is IDENTIFY, a few hundred bytes
-	// with its token; this leaves room for later ops and none for a client trying to make the server
-	// buffer something large.
-	maxInboundFrame = 16 << 10
+	// maxInboundFrame bounds one client frame. The largest a client sends is op 4's join, which carries an
+	// SDP offer of up to voiceproto.MaxOffer, escaped as JSON, about a twentieth more; this leaves room for
+	// that and none for a client trying to make the server buffer something large. 16 KiB until M36a's
+	// offer of nineteen slots.
+	maxInboundFrame = 24 << 10
 
 	// outboundBuffer is how many frames may wait for one connection's socket (§15.4). A client that lets
 	// it fill is dropped with CloseTooSlow rather than allowed to hold the server's memory or slow the

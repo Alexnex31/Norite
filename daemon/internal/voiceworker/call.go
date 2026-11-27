@@ -1133,8 +1133,13 @@ func (v *Voice) control(c *call, ev Event) {
 		c.dspChanged = make(chan struct{})
 	case ev.Downlink != nil:
 		v.status.Downlink = nil
-		if d := ev.Downlink; d.Capped {
-			v.status.Downlink = &ipc.VoiceDownlink{Streams: d.Streams, Loss: d.Loss}
+		if d := ev.Downlink; d.Limited {
+			v.status.Downlink = &ipc.VoiceDownlink{Bitrate: d.Bitrate, Loss: d.Loss}
+		}
+	case ev.Sending != nil:
+		v.status.Sending = nil
+		if s := ev.Sending; s.Lowered {
+			v.status.Sending = &ipc.VoiceSending{Bitrate: s.Bitrate}
 		}
 	default:
 		v.mu.Unlock()
@@ -1391,7 +1396,7 @@ func (v *Voice) leftNothing() {
 // lists, the downlink (M36a) went into three, and a lost call's status still said it was capped.
 func clearCall(st *ipc.VoiceStatus) {
 	st.Processing, st.Microphone, st.Speakers, st.Rights = nil, nil, nil, nil
-	st.Speaking, st.DSP, st.Input, st.Downlink = nil, nil, nil, nil
+	st.Speaking, st.DSP, st.Input, st.Downlink, st.Sending = nil, nil, nil, nil, nil
 }
 
 // leaveCurrent ends the call there is, if any, and leaves the status alone otherwise: a join, which sets

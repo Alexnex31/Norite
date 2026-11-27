@@ -50,3 +50,21 @@ func TestAPushToTalkKeyIsWrittenOneWay(t *testing.T) {
 		}
 	}
 }
+
+// A streams path is a number of people as PathVoiceStreams writes it, 0 to everybody else in a full room
+// (M36a): 19 is one, 20 and 07 are not.
+func TestAStreamsPathIsANumberOfPeople(t *testing.T) {
+	for n := 0; n <= MaxStreams; n++ {
+		if got, ok := VoiceStreams(PathVoiceStreams(n)); !ok || got != n {
+			t.Fatalf("%d read as %d, %v", n, got, ok)
+		}
+	}
+	for _, p := range []string{"20", "07", "+7", "-1", "", "1 ", "x"} {
+		if _, ok := VoiceStreams(pathVoiceStreams + p); ok {
+			t.Fatalf("%q read as a number of people", p)
+		}
+	}
+	if MaxStreams != 19 {
+		t.Fatalf("MaxStreams is %d", MaxStreams)
+	}
+}

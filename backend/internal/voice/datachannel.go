@@ -25,7 +25,8 @@ type subscription struct {
 	pin  []snowflake.ID
 	drop map[snowflake.ID]bool
 	// cap is how many slots the client wants filled, at most, of every kind together; -1 is all of them.
-	// audioCap and videoCap bound one kind each, the same way (M36a).
+	// audioCap and videoCap bound one kind each, the same way (M36a). No client sends an audio cap since
+	// M36a's revision, whose slow downlink lowers the room's bitrate instead (rule 25): both stay for M107.
 	cap, audioCap, videoCap int
 }
 
@@ -117,6 +118,8 @@ func (c *conn) onMessage(msg webrtc.DataChannelMessage) error {
 	switch op {
 	case voiceproto.OpSubscribe:
 		return c.onSubscribe(msg.Data)
+	case voiceproto.OpDownlink:
+		return c.onDownlink(msg.Data)
 	default:
 		return refusalf("%q is not a message the client sends after hello", truncate(op, 32))
 	}
@@ -217,6 +220,62 @@ func (c *conn) onSubscribe(b []byte) error {
 	// data-channel read loop, and a room recomputed per message is a peer choosing how much of the
 	// room's CPU to spend, twenty times a second each.
 	return nil
+}
+
+// onDownlink takes what the connection's downlink carries (M36a). Applied by the room's next tick, as a
+// subscribe is. A listener can lower the room to voiceproto.SendFloor with it and no further: what it
+// reports is believed, and the security ledger says why.
+func (c *conn) onDownlink(b []byte) error {
+	var m voiceproto.Downlink
+	if err := voiceproto.Decode(b, &m); err != nil || m.Budget < 0 || m.Budget > voiceproto.MaxBudget ||
+		!(m.Loss >= 0 && m.Loss <= 1) {
+		return refusalf("downlink is malformed")
+	}
+	c.mu.Lock()
+	c.budget, c.budgetLoss = m.Budget, m.Loss
+	c.mu.Unlock()
+	return nil
+}
+
+// downlinkOf is what the connection's downlink carries, as it last said.
+func (c *conn) downlinkOf() (budget int, loss float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.budget, c.budgetLoss
+}
+
+// setWant records what the room asks the connection to send, to be sent by flushSend.
+func (c *conn) setWant(w voiceproto.Send) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.want = w
+}
+
+// sendEvery spaces a send message that raises what a connection may send: a ceiling follows the room's
+// slowest listener, whose budget climbs a share a second, held to what arrives, so each wait here slows the
+// climb; the worker spaces its own raises the same. One that lowers it goes at once, since each moment more
+// is the slow link's queue.
+const sendEvery = 250 * time.Millisecond
+
+// flushSend sends what the room asks the connection to send, when it has changed: at once when it lowers
+// the ceiling or raises the loss, else sendEvery after the last. The first goes only once there is something
+// to ask, since a connection told nothing sends at the channel's bitrate.
+func (c *conn) flushSend(now time.Time) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	c.mu.Lock()
+	w, helloed := c.want, c.helloed
+	c.mu.Unlock()
+	if !helloed || (c.sentOnce && w == c.sent) || (!c.sentOnce && w == voiceproto.Send{Op: voiceproto.OpSend}) {
+		return
+	}
+	lowers := !c.sentOnce || w.FECLoss > c.sent.FECLoss ||
+		w.MaxBitrate != 0 && (c.sent.MaxBitrate == 0 || w.MaxBitrate < c.sent.MaxBitrate)
+	if !lowers && now.Sub(c.sentAt) < sendEvery {
+		return
+	}
+	c.sent, c.sentOnce, c.sentAt = w, true, now
+	c.sendLocked(w)
 }
 
 // subscription is the client's preference as it stands.

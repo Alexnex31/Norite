@@ -13,9 +13,12 @@ import (
 )
 
 // sim is an SFU sending a listener its slots over a downlink: a token bucket with a drop-tail queue, as a
-// home router's is, on the test's clock. Each slot sends a 20 ms frame of 128 kbps Opus with its headers,
-// 382 bytes and about 153 kbit/s, so three need 458 kbit/s and two 306. The SFU takes up a cap the listener
-// asks for after sfuLag, a subscribe's trip and its next tick.
+// home router's is, on the test's clock. Each speaker sends a 20 ms frame of Opus at the ceiling the SFU
+// holds the room to, with 62 bytes of headers: at 128 kbps 382 bytes and about 153 kbit/s, so three need
+// 458 kbit/s. The SFU takes up the budget the listener reports after sfuLag, its trip, the SFU's tick and the
+// ceiling's trip to each sender, and asks every sender for the budget over the voices it carries the
+// listener, within the floor and the channel's bitrate. A cut goes at once; a raise waits raiseLag after the
+// last, the worker's spacing and the SFU's one after the other.
 type sim struct {
 	t        *testing.T
 	c        *Controller
@@ -27,11 +30,17 @@ type sim struct {
 	loss     float64 // random loss after the queue, a Wi-Fi link's own
 	swap     float64 // the share of deliveries swapped with the next, the SFU's goroutines' reordering
 	noTimes  bool
-	silent   bool // nobody speaks, and the SFU sends nothing: DTX's short packets are never sent (M29)
+	silent   bool    // nobody speaks, and the SFU sends nothing: DTX's short packets are never sent (M29)
+	ignore   bool    // the SFU never lowers anybody: the call without the controller
+	vbr      float64 // the share of its ceiling a sender's frame takes, 1 when zero: Opus's VBR
+	starved  int     // a slot, counted from 1, that loses nine packets in ten before the queue: 0 for none
 	rng      *rand.Rand
 
-	sfuCap  int
-	pending []capChange
+	// ceiling is what the senders send at, which follows the budget after sfuLag.
+	ceiling int
+	pending []budgetChange
+	told    int
+	raised  time.Duration
 	free    time.Duration
 	wide    uint16
 	seq     [Slots]uint16
@@ -41,18 +50,21 @@ type sim struct {
 	// how long the delivered ones waited in its queue, in all.
 	offered, dropped, delivered int
 	queued                      time.Duration
-	// caps is every cap the controller asked for, and when.
-	caps []capChange
+	// budgets is every budget the controller reported, and when, and lowered how long the senders were held
+	// under the channel's bitrate.
+	budgets []budgetChange
+	lowered time.Duration
 }
 
-type capChange struct {
-	at  time.Duration
-	cap int
+type budgetChange struct {
+	at     time.Duration
+	budget int
 }
 
 type delivery struct {
 	at       time.Duration
 	slot     int
+	size     int
 	seq      uint16
 	wide     uint16
 	sendTime uint32
@@ -60,32 +72,61 @@ type delivery struct {
 
 const (
 	frame    = 20 * time.Millisecond
-	slotBits = 382 * 8
-	sfuLag   = 60 * time.Millisecond
+	headers  = 62
+	bitrate  = 128_000
+	sfuLag   = 300 * time.Millisecond
+	raiseLag = 500 * time.Millisecond
 	travel   = 10 * time.Millisecond
 )
 
-func newSim(t *testing.T, speakers, ceiling int, seed uint64) *sim {
+func newSim(t *testing.T, speakers int, seed uint64) *sim {
 	start := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
-	return &sim{t: t, c: New(ceiling, start), start: start, speakers: speakers, maxQueue: 300 * time.Millisecond,
-		rng: rand.New(rand.NewPCG(seed, 1)), sfuCap: ceiling}
+	return &sim{t: t, c: New(bitrate, start), start: start, speakers: speakers, maxQueue: 300 * time.Millisecond,
+		rng: rand.New(rand.NewPCG(seed, 1)), ceiling: bitrate}
 }
+
+// ceilingFor is what the SFU asks every sender for under budget, carrying voices to the listener.
+func ceilingFor(budget, voices int) int {
+	if budget == 0 {
+		return bitrate
+	}
+	return min(max(budget/max(voices, 1), Floor), bitrate)
+}
+
+// report is the controller's report now.
+func (s *sim) report() Report { return s.c.Report(s.start.Add(s.at)) }
 
 // run advances the clock by d, a frame at a time.
 func (s *sim) run(d time.Duration) {
 	for end := s.at + d; s.at < end; s.at += frame {
 		for len(s.pending) > 0 && s.pending[0].at <= s.at {
-			s.sfuCap, s.pending = s.pending[0].cap, s.pending[1:]
+			if !s.ignore {
+				s.ceiling = ceilingFor(s.pending[0].budget, s.speakers)
+			}
+			s.pending = s.pending[1:]
 		}
-		for slot := range min(s.speakers, s.sfuCap) {
+		// In an order of the frame's own, as the SFU's senders' goroutines write: in one order every frame, a
+		// full queue dropped the last slot's every packet, which no link does.
+		for _, slot := range s.rng.Perm(s.speakers) {
 			if !s.silent {
 				s.send(slot)
 			}
 		}
 		s.deliver()
-		if r := s.c.Report(); len(s.caps) == 0 && r.Cap != s.sfuCap || len(s.caps) > 0 && r.Cap != s.caps[len(s.caps)-1].cap {
-			s.caps = append(s.caps, capChange{s.at, r.Cap})
-			s.pending = append(s.pending, capChange{s.at + sfuLag, r.Cap})
+		if s.ceiling < bitrate {
+			s.lowered += frame
+		}
+		if b := s.report().Budget; len(s.budgets) == 0 && b != 0 || len(s.budgets) > 0 && b != s.budgets[len(s.budgets)-1].budget {
+			s.budgets = append(s.budgets, budgetChange{s.at, b})
+		}
+		// What the SFU is told, as the worker tells it: a cut at once, anything else raiseLag after the last.
+		if len(s.budgets) > 0 {
+			b := s.budgets[len(s.budgets)-1].budget
+			cut := b != 0 && (s.told == 0 || b < s.told)
+			if b != s.told && (cut || s.at-s.raised >= raiseLag) {
+				s.pending = append(s.pending, budgetChange{s.at + sfuLag, b})
+				s.told, s.raised = b, s.at
+			}
 		}
 	}
 }
@@ -99,27 +140,32 @@ func (s *sim) send(slot int) {
 	s.wide++
 	s.seq[slot]++
 	s.offered++
+	size := s.ceiling / 400 // a 20 ms frame's payload
+	if s.vbr > 0 {
+		size = int(float64(size) * s.vbr)
+	}
+	bits := float64((size + headers) * 8)
 	arrive := at
 	if s.rate > 0 {
 		begin := max(s.free, at)
-		arrive = begin + time.Duration(float64(slotBits)/s.rate*float64(time.Second))
+		arrive = begin + time.Duration(bits/s.rate*float64(time.Second))
 		if arrive-at > s.maxQueue {
 			s.dropped++
 			return
 		}
 		s.free = arrive
 	}
-	queued := arrive - at - time.Duration(float64(slotBits)/max(s.rate, 1)*float64(time.Second))
+	queued := arrive - at - time.Duration(bits/max(s.rate, 1)*float64(time.Second))
 	if s.rate == 0 {
 		queued = 0
 	}
-	if s.loss > 0 && s.rng.Float64() < s.loss {
+	if s.loss > 0 && s.rng.Float64() < s.loss || slot == s.starved-1 && s.rng.Float64() < 0.9 {
 		s.dropped++
 		return
 	}
 	s.delivered++
 	s.queued += queued
-	s.flight = append(s.flight, delivery{at: arrive + travel, slot: slot, seq: seq, wide: w, sendTime: st})
+	s.flight = append(s.flight, delivery{at: arrive + travel, slot: slot, size: size, seq: seq, wide: w, sendTime: st})
 }
 
 func (s *sim) deliver() {
@@ -136,7 +182,7 @@ func (s *sim) deliver() {
 		}
 	}
 	for _, d := range due {
-		s.c.Packet(d.slot, d.seq, d.wide, true, d.sendTime, !s.noTimes, s.start.Add(d.at))
+		s.c.Packet(d.slot, d.size, d.seq, d.wide, true, d.sendTime, !s.noTimes, s.start.Add(d.at))
 	}
 	s.flight = append(s.flight[:0], s.flight[n:]...)
 }
@@ -165,94 +211,105 @@ func seeds(t *testing.T, n int, f func(t *testing.T, seed uint64)) {
 	}
 }
 
-// The done-when, on the model: three people speak over a downlink that carries two. Once the cap settles,
-// at two, the link loses under 5%, and once the limit lifts every slot is back within ten seconds.
-func TestACapSettlesWhereTheLinkFitsAndComesBack(t *testing.T) {
+// The done-when, on the model: three people speak over a downlink that carries four fifths of what they
+// send at the channel's bitrate. Once the budget settles, every voice is still sent, below the channel's
+// bitrate, and the link loses under 5%; once the limit lifts every voice is back at the channel's bitrate
+// within ten seconds. Measured over 100 seeds: 0.8% lost at worst once limited, each voice at 102 to 105 kbps,
+// and every voice back 2.4 s after the lift.
+func TestABudgetSettlesWhereTheLinkFitsAndComesBack(t *testing.T) {
 	seeds(t, 20, func(t *testing.T, seed uint64) {
-		s := newSim(t, 3, 3, seed)
+		s := newSim(t, 3, seed)
 		s.run(5 * time.Second)
-		if s.take() > 0 || s.c.Report().Cap != 3 {
-			t.Fatalf("an open link lost or capped: cap %d", s.c.Report().Cap)
+		if r := s.report(); s.take() > 0 || r.Limited || r.Budget != 0 {
+			t.Fatalf("an open link lost or limited: %+v", r)
 		}
-		s.rate = 360_000
+		s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
 		s.run(10 * time.Second)
 		s.take()
 		s.run(10 * time.Second)
-		if r := s.c.Report(); r.Cap != 2 || !r.Capped {
-			t.Fatalf("on a link that carries two slots, the cap is %d", r.Cap)
+		r := s.report()
+		if !r.Limited || r.PerVoice >= bitrate || r.PerVoice < Floor {
+			t.Fatalf("on a link that carries four fifths: %+v", r)
 		}
-		// Measured: 0.14% at worst over twenty seeds. A try is undone as soon as it fills a queue, and judged
-		// on its loss alone it lost 3.3%.
-		if loss := s.take(); loss >= 0.01 {
-			t.Fatalf("once capped the link lost %.2f%%, tries included", 100*loss)
+		if loss := s.take(); loss >= 0.05 {
+			t.Fatalf("once limited the link lost %.2f%%, climbs included", 100*loss)
 		}
 		s.rate = 0
 		lifted := s.at
-		for s.c.Report().Cap != 3 && s.at-lifted < 15*time.Second {
+		for s.ceiling != bitrate && s.at-lifted < 15*time.Second {
 			s.run(frame)
 		}
 		if took := s.at - lifted; took > 10*time.Second {
-			t.Fatalf("every slot came back %v after the limit lifted", took)
+			t.Fatalf("every voice was back at the channel's bitrate %v after the limit lifted", took)
+		}
+	})
+}
+
+// Opus sends less than it is asked for, and a tone far less: the done-when's took 85%. A budget measured
+// against what arrives alone never climbed back, since what arrives stayed under it whatever the ceiling.
+// Measured over 100 seeds: 0.7% lost at worst once limited, every voice back 6.3 s after the lift.
+func TestSendersUnderTheirCeilingStillComeBack(t *testing.T) {
+	seeds(t, 20, func(t *testing.T, seed uint64) {
+		s := newSim(t, 3, seed)
+		s.vbr = 0.85
+		s.rate = 0.8 * 3 * (0.85*bitrate/400 + headers) * 8 * 50
+		s.run(20 * time.Second)
+		s.take()
+		s.run(10 * time.Second)
+		if r := s.report(); !r.Limited {
+			t.Fatalf("on a link that carries four fifths: %+v", r)
+		}
+		if loss := s.take(); loss >= 0.05 {
+			t.Fatalf("once limited the link lost %.2f%%", 100*loss)
+		}
+		s.rate = 0
+		lifted := s.at
+		for s.ceiling != bitrate && s.at-lifted < 15*time.Second {
+			s.run(frame)
+		}
+		if took := s.at - lifted; took > 10*time.Second {
+			t.Fatalf("every voice was back at the channel's bitrate %v after the limit lifted", took)
 		}
 	})
 }
 
 // What the test can see: the same link without the controller loses well past 5%.
-func TestWithoutACutTheSameLinkLosesPastFivePercent(t *testing.T) {
-	s := newSim(t, 3, 3, 1)
-	s.rate = 360_000
+func TestWithoutABudgetTheSameLinkLosesPastFivePercent(t *testing.T) {
+	s := newSim(t, 3, 1)
+	s.ignore = true
+	s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
 	s.run(5 * time.Second)
 	s.take()
-	for range 50 * 10 {
-		s.sfuCap, s.pending = 3, nil // the controller's asks never reach the SFU
-		s.run(frame)
-	}
+	s.run(10 * time.Second)
 	if loss := s.take(); loss < 0.15 {
-		t.Fatalf("three slots on a link that carries two lost only %.1f%%", 100*loss)
+		t.Fatalf("three voices on a link that carries four fifths lost only %.1f%%", 100*loss)
 	}
 }
 
-// A Wi-Fi link losing 8% at random is not a full one, and fewer slots lose just as much: a cut is undone, and
-// every slot is kept for most of the call. Measured over 100 seeds: a minute of three people speaking at
-// once held every slot at its end in all of them, and was capped for 12.6 s at worst, two cuts undone.
-func TestRandomLossKeepsEverySlot(t *testing.T) {
+// A Wi-Fi link losing 8% at random is not a full one, and a lower bitrate loses just as much: a cut is
+// undone, the loss is found to be the link's own, and the room's FEC is sized for it instead. Measured over
+// 100 seeds: a minute lowered the senders for 4.7 s at worst.
+func TestRandomLossKeepsTheBitrate(t *testing.T) {
 	seeds(t, 20, func(t *testing.T, seed uint64) {
-		s := newSim(t, 3, 3, seed)
+		s := newSim(t, 3, seed)
 		s.loss = 0.08
 		s.run(60 * time.Second)
-		if r := s.c.Report(); r.Cap != 3 {
-			t.Fatalf("random loss left the cap at %d", r.Cap)
+		if r := s.report(); r.Own < 0.05 {
+			t.Fatalf("8%% random loss was never found to be the link's own: %+v", r)
 		}
-		if capped := s.cappedFor(0, 3); capped > 15*time.Second {
-			t.Fatalf("random loss kept a slot cut for %v of a minute, over %d changes", capped, len(s.caps))
+		if s.lowered > 15*time.Second {
+			t.Fatalf("random loss lowered the senders for %v of a minute, over %d changes", s.lowered, len(s.budgets))
 		}
 	})
 }
 
-// cappedFor is how long, since from, the cap the controller asked for was under full.
-func (s *sim) cappedFor(from time.Duration, full int) time.Duration {
-	var capped time.Duration
-	cur, since := full, from
-	for _, c := range s.caps {
-		if c.at > from && cur < full {
-			capped += c.at - since
-		}
-		cur, since = c.cap, max(c.at, from)
-	}
-	if cur < full {
-		capped += s.at - since
-	}
-	return capped
-}
-
 // A deep buffer loses nothing for seconds while its queue grows, which is the delay the person hears: the
-// queue cuts before the loss would. Measured: 194 ms of average queue at worst over the first ten seconds,
-// against 1.2 s cut on loss alone.
+// queue cuts before the loss would.
 func TestADeepBufferIsCutByItsQueue(t *testing.T) {
 	seeds(t, 20, func(t *testing.T, seed uint64) {
-		s := newSim(t, 3, 3, seed)
+		s := newSim(t, 3, seed)
 		s.maxQueue = 2 * time.Second
-		s.rate = 360_000
+		s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
 		s.run(10 * time.Second)
 		if _, q := s.takeBoth(); q > 400*time.Millisecond {
 			t.Fatalf("a deep buffer held %v of queue on average over its first ten seconds", q)
@@ -260,147 +317,215 @@ func TestADeepBufferIsCutByItsQueue(t *testing.T) {
 		s.takeBoth()
 		s.run(30 * time.Second)
 		if _, q := s.takeBoth(); q > 150*time.Millisecond {
-			t.Fatalf("once capped, a deep buffer held %v of queue on average, tries included", q)
+			t.Fatalf("once limited, a deep buffer held %v of queue on average, climbs included", q)
 		}
-		// A queue draining after a cut is the link catching up, not a link still full: the link carries
-		// two slots, and is never cut to one.
-		for _, c := range s.caps {
-			if c.cap < 2 {
-				t.Fatalf("a link that carries two slots was cut to %d at %v: %v", c.cap, c.at, s.caps)
+		// A queue draining after a cut is the link catching up, not a link still full: the link carries four
+		// fifths, and is never cut to the floor.
+		for _, b := range s.budgets {
+			if b.budget != 0 && b.budget <= 3*Floor {
+				t.Fatalf("a link that carries four fifths was cut to the floor at %v: %v", b.at, s.budgets)
 			}
 		}
 	})
 }
 
-// A link losing 2% at random barely cuts: loss alone cuts on two windows' worth. Measured over 100 seeds: a
-// minute capped for 5.4 s at worst, against 10.8 s cut on 50 numbers.
+// A link losing 2% at random barely cuts: loss alone cuts on two windows' worth. Measured: 2.3 s lowered at
+// worst over 100 seeds, a cut kept that the loss had halved by chance, and climbed back from.
 func TestLowRandomLossBarelyCuts(t *testing.T) {
 	seeds(t, 100, func(t *testing.T, seed uint64) {
-		s := newSim(t, 3, 3, seed)
+		s := newSim(t, 3, seed)
 		s.loss = 0.02
 		s.run(60 * time.Second)
-		if capped := s.cappedFor(0, 3); capped > 8*time.Second {
-			t.Fatalf("2%% random loss kept a slot cut for %v of a minute", capped)
+		if s.lowered > 8*time.Second {
+			t.Fatalf("2%% random loss lowered the senders for %v of a minute", s.lowered)
 		}
 	})
 }
 
 // Numbers arriving swapped are not lost.
 func TestReorderingIsNotLoss(t *testing.T) {
-	s := newSim(t, 3, 3, 1)
+	s := newSim(t, 3, 1)
 	s.swap = 0.3
 	s.run(30 * time.Second)
-	if r := s.c.Report(); r.Cap != 3 || r.Loss != 0 || len(s.caps) != 0 {
-		t.Fatalf("a link that reorders and loses nothing: cap %d, loss %.3f, %d changes", r.Cap, r.Loss, len(s.caps))
+	if r := s.report(); r.Limited || r.Loss != 0 || len(s.budgets) != 0 {
+		t.Fatalf("a link that reorders and loses nothing: %+v, %d changes", r, len(s.budgets))
 	}
 }
 
-// A link that carries less than one slot keeps one: nobody heard is not a cure.
-func TestTheFloorIsOneSlot(t *testing.T) {
-	s := newSim(t, 3, 3, 1)
-	s.rate = 100_000
+// A link that carries less than every voice at the floor keeps every voice at the floor: nobody is dropped
+// to relieve it (M36a's rule), and what is left to lose is the slow link's own.
+func TestTheFloorKeepsEveryVoice(t *testing.T) {
+	s := newSim(t, 3, 1)
+	s.rate = 120_000
 	s.run(60 * time.Second)
-	for _, c := range s.caps {
-		if c.cap < 1 {
-			t.Fatalf("the cap went to %d", c.cap)
+	for _, b := range s.budgets {
+		if b.budget != 0 && b.budget < 3*Floor {
+			t.Fatalf("the budget went to %d at %v, under three voices at the floor", b.budget, b.at)
 		}
 	}
-	if r := s.c.Report(); r.Cap != 1 {
-		t.Fatalf("a link that carries less than a slot left the cap at %d", r.Cap)
+	if r := s.report(); r.PerVoice != Floor || !r.Limited || s.ceiling != Floor {
+		t.Fatalf("a link that carries less than the floor: %+v, the senders at %d", r, s.ceiling)
 	}
 }
 
-// The person's cap is the ceiling: the controller never asks for more, a ceiling raised is followed when the
-// cap only followed it, and one the link set is kept under it.
-func TestThePersonsCapIsTheCeiling(t *testing.T) {
-	s := newSim(t, 3, 2, 1)
-	s.run(20 * time.Second)
-	for _, c := range s.caps {
-		if c.cap > 2 {
-			t.Fatalf("the controller asked for %d slots under a ceiling of 2", c.cap)
+// A slot that a full link starves below a speaker's pace is still a voice, and the floor is every voice's:
+// counted by its pace alone, the budget fell under three voices at the floor. And from the floor, a limit
+// lifted is found, if slowly: measured, 16.8 s, where the hold's loss read across the minute at the floor
+// first, 19.8 s.
+func TestAStarvedSlotIsStillAVoice(t *testing.T) {
+	s := newSim(t, 3, 1)
+	s.starved = 3
+	s.rate = 120_000
+	s.run(60 * time.Second)
+	for _, b := range s.budgets {
+		if b.budget != 0 && b.budget < 3*Floor {
+			t.Fatalf("the budget went to %d at %v, under three voices at the floor", b.budget, b.at)
 		}
 	}
-	s.c.SetCeiling(3)
-	if r := s.c.Report(); r.Cap != 3 || r.Capped {
-		t.Fatalf("a ceiling raised over a cap that followed it: cap %d", r.Cap)
+	s.starved, s.rate = 0, 0
+	lifted := s.at
+	for s.ceiling != bitrate && s.at-lifted < 30*time.Second {
+		s.run(frame)
 	}
-	s.rate = 360_000
-	s.run(20 * time.Second)
-	if s.c.Report().Cap != 2 {
-		t.Fatalf("the link did not cap: %d", s.c.Report().Cap)
-	}
-	s.c.SetCeiling(3)
-	if r := s.c.Report(); r.Cap != 2 {
-		t.Fatalf("the person's cap set again lifted the link's: cap %d", r.Cap)
-	}
-	s.c.SetCeiling(1)
-	if r := s.c.Report(); r.Cap != 1 || r.Capped {
-		t.Fatalf("a ceiling under the link's cap: cap %d, capped %v", r.Cap, r.Capped)
-	}
-	// Lifted again, the cap is what the link carries, not every slot and an overflow to find it again.
-	s.c.SetCeiling(3)
-	if r := s.c.Report(); r.Cap != 2 || !r.Capped {
-		t.Fatalf("a ceiling lifted over what the link carries: cap %d, capped %v", r.Cap, r.Capped)
+	if took := s.at - lifted; took > 18*time.Second {
+		t.Fatalf("from the floor, every voice was back %v after the limit lifted", took)
 	}
 }
 
-// A link that stays full is tried again less and less often, never further apart than maxHold: each try
-// costs the queue it fills, and a limit lifted must be found within a few seconds.
-func TestAFailedTryBacksOffToItsCeiling(t *testing.T) {
+// More people speaking share the budget, and every one of them is heard: six voices on a link that carries
+// them at about half the channel's bitrate are all sent, and the link loses under 5%.
+func TestSixVoicesShareTheBudget(t *testing.T) {
 	seeds(t, 10, func(t *testing.T, seed uint64) {
-		s := newSim(t, 3, 3, seed)
-		s.rate = 360_000
+		s := newSim(t, 6, seed)
+		s.rate = 6 * (64_000/400 + headers) * 8 * 50
+		s.run(20 * time.Second)
+		s.take()
+		s.run(20 * time.Second)
+		if loss := s.take(); loss >= 0.05 {
+			t.Fatalf("six voices lost %.2f%% once the budget settled", 100*loss)
+		}
+		if r := s.report(); r.PerVoice < Floor || r.PerVoice > 80_000 {
+			t.Fatalf("six voices on a link for six at 64 kbps: %+v", r)
+		}
+	})
+}
+
+// A link that stays full is climbed into less and less often, never further apart than maxHold and the
+// climb: each climb costs the queue it fills, and a limit lifted must be found within a few seconds.
+func TestAFailedClimbBacksOffToItsCeiling(t *testing.T) {
+	seeds(t, 10, func(t *testing.T, seed uint64) {
+		s := newSim(t, 3, seed)
+		s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
 		s.run(90 * time.Second)
-		var tries []time.Duration
-		for i := 1; i < len(s.caps); i++ {
-			if s.caps[i].cap > s.caps[i-1].cap {
-				tries = append(tries, s.caps[i].at)
+		var cuts []time.Duration
+		for i := 1; i < len(s.budgets); i++ {
+			if s.budgets[i].budget < s.budgets[i-1].budget {
+				cuts = append(cuts, s.budgets[i].at)
 			}
 		}
-		if len(tries) < 5 {
-			t.Fatalf("%d tries in 90 s on a link that stays full", len(tries))
+		if len(cuts) < 4 {
+			t.Fatalf("%d cuts in 90 s on a link that stays full", len(cuts))
 		}
-		gaps := make([]time.Duration, 0, len(tries))
-		for i := 1; i < len(tries); i++ {
-			gaps = append(gaps, tries[i]-tries[i-1])
-		}
-		for _, g := range gaps {
-			if g < maxHold || g > maxHold+3*time.Second {
-				t.Fatalf("tries %v apart, once the first failed: want the hold's ceiling, %v, and the verdict", gaps,
-					maxHold)
+		for i := 2; i < len(cuts); i++ {
+			if g := cuts[i] - cuts[i-1]; g < maxHold {
+				t.Fatalf("cuts %v apart once a climb had failed: want the hold's ceiling, %v, at least", g, maxHold)
 			}
 		}
 	})
 }
 
-// Fewer people speaking than the cap allows leave it alone, whatever the link: a cut would relieve nothing.
-func TestFewerSpeakersThanTheCapNeverCut(t *testing.T) {
-	s := newSim(t, 1, 3, 1)
-	s.rate = 100_000
+// Nobody speaking leaves the budget alone, whatever the link: there is nothing to measure it by.
+func TestNobodySpeakingChangesNothing(t *testing.T) {
+	s := newSim(t, 3, 1)
+	s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
+	s.run(15 * time.Second)
+	before := s.report()
+	n := len(s.budgets)
+	s.silent = true
 	s.run(30 * time.Second)
-	if len(s.caps) != 0 {
-		t.Fatalf("one speaker on a slow link changed the cap %d times", len(s.caps))
+	if r := s.report(); len(s.budgets) != n || r.Budget != before.Budget {
+		t.Fatalf("a silence changed the budget from %d to %d", before.Budget, r.Budget)
+	}
+}
+
+// Comfort noise is no voice (M29): a silence that sends an update every 400 ms says nothing of what the link
+// would carry, and leaves a budget alone, however long. Judged as speech, every voice at the channel's
+// bitrate under the budget lifted it after liftAfter of quiet.
+func TestComfortNoiseLeavesTheBudgetAlone(t *testing.T) {
+	s := newSim(t, 3, 1)
+	s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
+	s.run(15 * time.Second)
+	before := s.report().Budget
+	if before == 0 {
+		t.Fatal("no budget on a link that carries four fifths")
+	}
+	s.silent = true
+	for range 30 * 1000 / 400 {
+		for slot := range s.speakers {
+			s.send(slot)
+		}
+		s.run(400 * time.Millisecond)
+	}
+	if b := s.report().Budget; b != before {
+		t.Fatalf("thirty seconds of comfort noise moved the budget from %d to %d", before, b)
+	}
+}
+
+// What arrived is counted over the last whole second: a payload of 400 bytes every 20 ms is 160 kbps, read
+// at any moment. Counted with the second under way as whole, it read up to a tenth less, which made every
+// cut deeper than the link.
+func TestWhatArrivedIsCountedOverAWholeSecond(t *testing.T) {
+	start := time.Now()
+	c := New(bitrate, start)
+	at := time.Duration(0)
+	for ; at < 3*time.Second; at += frame {
+		c.count(400, at)
+	}
+	for step := range 5 {
+		now := at + time.Duration(step)*frame
+		c.count(400, now)
+		if got := c.received(now); got < 158_000 || got > 162_000 {
+			t.Fatalf("%v in: %.0f bits a second, want 160000", now, got)
+		}
+	}
+}
+
+// Once every voice is back at the channel's bitrate under the budget for liftAfter, the budget is lifted,
+// and the SFU is told nothing applies.
+func TestTheBudgetIsLiftedOnceEveryVoiceIsBack(t *testing.T) {
+	s := newSim(t, 3, 1)
+	s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
+	s.run(15 * time.Second)
+	if s.report().Budget == 0 {
+		t.Fatal("no budget on a link that carries four fifths")
+	}
+	s.rate = 0
+	s.run(30 * time.Second)
+	if r := s.report(); r.Budget != 0 || r.Limited || r.PerVoice != bitrate {
+		t.Fatalf("thirty seconds on an open link: %+v", r)
 	}
 }
 
 // Without the numbers nothing is measured and nothing adapts; without the send times, loss alone still cuts.
 func TestWhatIsNotWrittenIsNotMeasured(t *testing.T) {
 	start := time.Now()
-	c := New(3, start)
+	c := New(bitrate, start)
 	for i := range 500 {
-		c.Packet(i%3, uint16(i/3), 0, false, 0, false, start.Add(time.Duration(i)*7*time.Millisecond))
+		c.Packet(i%3, 320, uint16(i/3), 0, false, 0, false, start.Add(time.Duration(i)*7*time.Millisecond))
 	}
-	if r := c.Report(); r.Measurable || r.Cap != 3 {
+	if r := c.Report(start.Add(3500 * time.Millisecond)); r.Measurable || r.Budget != 0 {
 		t.Fatalf("no numbers: %+v", r)
 	}
-	// Without the queue, a try is judged on its loss alone, so each costs its overflow; the cap is still
-	// mostly where the link fits.
-	s := newSim(t, 3, 3, 1)
+	// Without the queue, the link is found full on its loss alone, so each climb costs its overflow; the
+	// budget still holds where the link fits for most of the time.
+	s := newSim(t, 3, 1)
 	s.noTimes = true
-	s.rate = 360_000
+	s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
 	s.run(40 * time.Second)
-	if capped := s.cappedFor(20*time.Second, 3); !s.c.Report().Measurable || capped < 14*time.Second {
-		t.Fatalf("no send times on a link that carries two: capped for %v of the last 20 s", capped)
+	s.take()
+	s.run(20 * time.Second)
+	if loss := s.take(); !s.report().Measurable || !s.report().Limited || loss > 0.05 {
+		t.Fatalf("no send times on a link that carries four fifths: %+v, %.1f%% lost", s.report(), 100*loss)
 	}
 }
 
@@ -410,7 +535,7 @@ func TestWhatIsNotWrittenIsNotMeasured(t *testing.T) {
 // and a queue that comes after one is still seen. The longest silences put the call past ten hours, where
 // the send time in nanoseconds once passed int64 and read as a queue of years.
 func TestASilenceIsNoQueue(t *testing.T) {
-	s := newSim(t, 3, 3, 1)
+	s := newSim(t, 3, 1)
 	s.run(5 * time.Second)
 	for _, quiet := range []time.Duration{31, 33, 40, 63, 64, 65, 100, 200, 3600, 10 * 3600, 30 * 3600} {
 		s.silent = true
@@ -418,34 +543,33 @@ func TestASilenceIsNoQueue(t *testing.T) {
 		s.at += (quiet - 1) * time.Second
 		s.silent = false
 		s.run(3 * time.Second)
-		if r := s.c.Report(); len(s.caps) != 0 || r.Queue > 10*time.Millisecond {
-			t.Fatalf("after %d s of silence: the cap changed %d times, a queue of %v", quiet, len(s.caps), r.Queue)
+		if r := s.report(); len(s.budgets) != 0 || r.Queue > 10*time.Millisecond {
+			t.Fatalf("after %d s of silence: the budget changed %d times, a queue of %v", quiet, len(s.budgets), r.Queue)
 		}
 	}
-	s.rate = 360_000
+	s.rate = 0.8 * 3 * (bitrate/400 + headers) * 8 * 50
 	s.run(10 * time.Second)
-	if r := s.c.Report(); r.Cap != 2 {
-		t.Fatalf("after the silences, a link that carries two slots left the cap at %d", r.Cap)
+	if r := s.report(); !r.Limited {
+		t.Fatalf("after the silences, a link that carries four fifths set no budget: %+v", r)
 	}
 }
 
-// Each change is judged before the next is made. A cut whose queue was deep took longer to settle than the
-// spacing, and in between the loss it had acted on cut a second slot before the first was judged. No change
-// is made while another awaits its verdict, over links whose queues are deep and lose too. A verdict's own
-// change, a cut undone or a try taken back, is made once the judgement is over.
-func TestEveryChangeIsJudgedBeforeTheNext(t *testing.T) {
+// Each cut is judged before the next is made. A cut whose queue was deep took longer to settle than the
+// spacing, and in between the loss it had acted on cut a second time before the first was judged. No cut
+// is made while another awaits its verdict, over links whose queues are deep and lose too.
+func TestEveryCutIsJudgedBeforeTheNext(t *testing.T) {
 	for _, depth := range []time.Duration{300 * time.Millisecond, 800 * time.Millisecond, 1500 * time.Millisecond} {
 		for _, rate := range []float64{300_000, 200_000} {
 			for _, loss := range []float64{0.02, 0.08} {
 				link := fmt.Sprintf("%.0f kbit/s with a %v queue, losing %.0f%%", rate/1000, depth, 100*loss)
 				seeds(t, 20, func(t *testing.T, seed uint64) {
-					s := newSim(t, 3, 3, seed)
+					s := newSim(t, 3, seed)
 					changes := 0
 					s.c.trace = func(format string, _ ...any) {
 						if strings.Contains(format, "->") {
 							changes++
-							if s.c.judging != judgeNone {
-								t.Fatalf("%s: a change made while the one before awaits its verdict", link)
+							if s.c.judging {
+								t.Fatalf("%s: a cut made while the one before awaits its verdict", link)
 							}
 						}
 					}
@@ -454,7 +578,7 @@ func TestEveryChangeIsJudgedBeforeTheNext(t *testing.T) {
 					s.maxQueue, s.rate = depth, rate
 					s.run(40 * time.Second)
 					if changes < 2 {
-						t.Fatalf("%s: %d changes, too few to judge any", link, changes)
+						t.Fatalf("%s: %d cuts, too few to judge any", link, changes)
 					}
 				})
 			}
@@ -462,66 +586,31 @@ func TestEveryChangeIsJudgedBeforeTheNext(t *testing.T) {
 	}
 }
 
-// A person's cap changed while a try is judged ends the judgement. Judged on, a try at three that failed
-// under a person's new two cut from two, and the link was left at one. The same cap set again, as every
-// subscribe sets it, ends nothing.
-func TestACeilingChangedUnderATryKeepsTheLink(t *testing.T) {
-	seeds(t, 10, func(t *testing.T, seed uint64) {
-		s := newSim(t, 3, 3, seed)
-		s.rate = 360_000
-		s.run(10 * time.Second)
-		for end := s.at + 60*time.Second; s.c.judging != judgeTry && s.at < end; {
-			s.run(frame)
-		}
-		if s.c.judging != judgeTry {
-			t.Fatalf("no try in a minute on a link that carries two")
-		}
-		// The same ceiling again, as a local mute's subscribe sets it, is no change.
-		s.c.SetCeiling(3)
-		if s.c.judging != judgeTry || s.c.link != 3 {
-			t.Fatalf("the person's cap set again as it was ended the try")
-		}
-		// The try settles and fills a queue, which fails it; the person's cap changes first.
-		for end := s.at + 5*time.Second; !s.c.judgeSet && s.at < end; {
-			s.run(frame)
-		}
-		s.c.queueSeen = true
-		s.c.SetCeiling(2)
-		before := len(s.caps)
-		s.run(10 * time.Second)
-		for _, c := range s.caps[before:] {
-			if c.cap != 2 {
-				t.Fatalf("a try under a person's two took the cap to %d at %v", c.cap, c.at)
-			}
-		}
-		s.c.SetCeiling(3)
-		if r := s.c.Report(); r.Cap != 2 {
-			t.Fatalf("the person's cap lifted, the cap is %d where the link carries two", r.Cap)
-		}
-	})
-}
-
 // A number never seen is not one lost: the first the listener hears may come after some the SFU sent.
 func TestANumberNeverSeenIsNotLost(t *testing.T) {
 	start := time.Now()
-	c := New(3, start)
+	c := New(bitrate, start)
 	for n := range 140 {
-		c.Packet(n%3, uint16(n/3), uint16(5+n), true, 0, false, start.Add(time.Duration(n)*7*time.Millisecond))
+		c.Packet(n%3, 320, uint16(n/3), uint16(5+n), true, 0, false, start.Add(time.Duration(n)*7*time.Millisecond))
 	}
-	if r := c.Report(); r.Loss != 0 {
+	if r := c.Report(start.Add(time.Second)); r.Loss != 0 {
 		t.Fatalf("numbers from 5 on, none lost, read as %.3f lost", r.Loss)
 	}
 }
 
-// A hostile SFU's numbers move only this listener's cap, within its bounds.
+// A hostile SFU's numbers, sizes and send times move only this listener's budget, within its bounds: never
+// a voice under the floor, never one past the channel's bitrate.
 func TestForgedNumbersStayWithinTheBounds(t *testing.T) {
 	start := time.Now()
-	c := New(3, start)
+	c := New(bitrate, start)
 	rng := rand.New(rand.NewPCG(7, 7))
 	for i := range 20000 {
-		c.Packet(int(rng.Uint32()%5)-1, uint16(rng.Uint32()), uint16(rng.Uint32()), true, rng.Uint32(), true,
-			start.Add(time.Duration(i)*time.Millisecond))
-		if r := c.Report(); r.Cap < 1 || r.Cap > 3 || r.Loss < 0 || r.Loss > 1 || r.Queue < 0 || r.Queue > maxReported {
+		now := start.Add(time.Duration(i) * time.Millisecond)
+		c.Packet(int(rng.Uint32()%(Slots+2))-1, int(rng.Int32()), uint16(rng.Uint32()), uint16(rng.Uint32()), true,
+			rng.Uint32(), true, now)
+		r := c.Report(now)
+		if r.Budget < 0 || r.PerVoice < Floor || r.PerVoice > bitrate || r.Loss < 0 || r.Loss > 1 || r.Own < 0 ||
+			r.Own > 1 || r.Queue < 0 || r.Queue > maxReported {
 			t.Fatalf("after forged packet %d: %+v", i, r)
 		}
 	}

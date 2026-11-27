@@ -48,6 +48,11 @@ func TestDecodeHoldsTheContractsShape(t *testing.T) {
 		{`null`, &Hello{}},
 		{`{"op":"slots","map":[{"slot":0,"kind":"audio","source":1,"user":"1"}]}`, &Slots{}},
 		{`{"op":"slots","map":[{"Slot":0,"kind":"audio","source":1,"user":"1","conn":"2"}]}`, &Slots{}},
+		{`{"op":"downlink","budget":96000}`, &Downlink{}},
+		{`{"op":"downlink","budget":null,"loss":0}`, &Downlink{}},
+		{`{"op":"downlink","budget":"96000","loss":0}`, &Downlink{}},
+		{`{"op":"send","max_bitrate":32000}`, &Send{}},
+		{`{"op":"send","max_bitrate":32000,"fec_loss":0.1,"cap":1}`, &Send{}},
 	}
 	for _, tc := range refused {
 		if err := Decode([]byte(tc.in), tc.v); !errors.Is(err, ErrMalformed) {
@@ -63,6 +68,9 @@ func TestDecodeHoldsTheContractsShape(t *testing.T) {
 		{`{"op":"subscribe","pin":[],"drop":[],"cap":3,"caps":{"audio":2}}`, &Subscribe{}},
 		{`{"op":"subscribe","pin":[],"drop":[],"caps":{}}`, &Subscribe{}},
 		{`{"op":"slots","map":[{"slot":0,"kind":"audio","source":1,"user":"1","conn":"2"}]}`, &Slots{}},
+		{`{"op":"downlink","budget":96000,"loss":0.08}`, &Downlink{}},
+		{`{"op":"downlink","budget":0,"loss":0}`, &Downlink{}},
+		{`{"op":"send","max_bitrate":32000,"fec_loss":0.1}`, &Send{}},
 	} {
 		if err := Decode([]byte(tc.in), tc.v); err != nil {
 			t.Errorf("%s: %v", tc.in, err)

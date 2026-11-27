@@ -17,18 +17,21 @@
       ]
     },
     "ClientMessage": {
-      "description": "What the client sends: hello first, then subscribe as often as its preferences change, within the rate bound.",
+      "description": "What the client sends: hello first, then subscribe as often as its preferences change, and since M36a downlink as what its downlink carries changes, within the rate bound.",
       "oneOf": [
         {
           "$ref": "#/$defs/Hello"
         },
         {
           "$ref": "#/$defs/Subscribe"
+        },
+        {
+          "$ref": "#/$defs/Downlink"
         }
       ]
     },
     "ServerMessage": {
-      "description": "What the SFU sends: ready in answer to an accepted hello, then the slot map and who is speaking whenever either changes; refused, last, before it closes the connection.",
+      "description": "What the SFU sends: ready in answer to an accepted hello, then the slot map and who is speaking whenever either changes, and since M36a send as what the room's listeners carry changes; refused, last, before it closes the connection.",
       "oneOf": [
         {
           "$ref": "#/$defs/Ready"
@@ -38,6 +41,9 @@
         },
         {
           "$ref": "#/$defs/Speaking"
+        },
+        {
+          "$ref": "#/$defs/Send"
         },
         {
           "$ref": "#/$defs/Refused"
@@ -194,7 +200,7 @@
       }
     },
     "Subscribe": {
-      "description": "Replaces the connection's subscription whole. pin is served first, in order; drop is never served; cap, when present, uses that many of the connection's slots at most, of every kind together; caps, when present, bounds the slots of each kind it names (M36a), a voice-worker's audio being what its downlink carries. The server's exclusion applies before any of it, and a pin does not override it.",
+      "description": "Replaces the connection's subscription whole. pin is served first, in order; drop is never served; cap, when present, uses that many of the connection's slots at most, of every kind together; caps, when present, bounds the slots of each kind it names (M36a). No client sends caps since M36a's revision, which lowers the room's bitrate for a slow downlink rather than the voices a listener hears (downlink): it is kept for M107's video, and the SFU still fills the fewer. The server's exclusion applies before any of it, and a pin does not override it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -237,6 +243,56 @@
               "minimum": 0
             }
           }
+        }
+      }
+    },
+    "Downlink": {
+      "description": "What the listener's downlink carries (M36a), sent when it changes, at most once a second. budget is the audio it was found to carry, in bits a second of payload, 0 when no budget applies; loss is the share of packets its link loses of its own, which a lower bitrate does not help and FEC does. The SFU lowers every sender in the room to the least any listener's budget leaves each voice it hears, never under 32000, so that a slow link lowers the call and never drops a voice.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "budget",
+        "loss"
+      ],
+      "properties": {
+        "op": {
+          "const": "downlink"
+        },
+        "budget": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4864000
+        },
+        "loss": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "Send": {
+      "description": "What the SFU asks a sender for (M36a), sent when it changes, at most once a second. max_bitrate is the most it sends at, from 32000 to 224000, the most a channel's bitrate may be, or 0 for the channel's own; fec_loss is the loss to size its in-band FEC for, the most any listener's own link loses, at most 0.25. Both are the room's.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "max_bitrate",
+        "fec_loss"
+      ],
+      "properties": {
+        "op": {
+          "const": "send"
+        },
+        "max_bitrate": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 224000
+        },
+        "fec_loss": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.25
         }
       }
     },

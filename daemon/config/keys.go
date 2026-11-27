@@ -11,7 +11,12 @@
 // in both directions.
 package config
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/Alexnex31/Norite/backend/voiceproto"
+)
 
 // Section is a top-level table of config.toml.
 type Section string
@@ -72,7 +77,7 @@ const (
 	On                       = "on"
 	Off                      = "off"
 
-	// How many people a call is heard from at once (M34), 1 to 3 or StreamsAll, read by `norite voice join`.
+	// How many people a call is heard from at once (M34), 1 to 19 or StreamsAll, read by `norite voice join`.
 	KeyVoiceMaxStreams = "voice.max_streams"
 	StreamsAll         = "all"
 
@@ -99,7 +104,7 @@ var keys = []Key{
 		Portable: true, Consumer: "M30", Live: true},
 	{Name: KeyVoiceAutoGain, Section: Shared, Kind: KindEnum, Values: []string{On, Off}, Default: On,
 		Portable: true, Consumer: "M30", Live: true},
-	{Name: KeyVoiceMaxStreams, Section: Shared, Kind: KindEnum, Values: []string{StreamsAll, "1", "2", "3"},
+	{Name: KeyVoiceMaxStreams, Section: Shared, Kind: KindEnum, Values: streamsValues(),
 		Default: StreamsAll, Portable: true, Consumer: "M34", Live: true},
 	{Name: KeyVoiceInputMode, Section: Shared, Kind: KindEnum, Values: []string{InputVoice, InputPushToTalk},
 		Default: InputVoice, Portable: true, Consumer: "M35", Live: true},
@@ -138,4 +143,14 @@ func lookup(section Section, name string) (Key, bool) {
 
 func validSection(s string) bool {
 	return s == string(Shared) || s == string(TUI) || s == string(GUI)
+}
+
+// streamsValues is voice.max_streams's values: all, then 1 to the slots a call receives on (M36a), which
+// contracts/client-config.toml lists one by one.
+func streamsValues() []string {
+	v := []string{StreamsAll}
+	for n := 1; n <= voiceproto.ListenerSlots; n++ {
+		v = append(v, strconv.Itoa(n))
+	}
+	return v
 }

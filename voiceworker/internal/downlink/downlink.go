@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexandre Duffez
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package downlink decides how many people a listener hears at once from what its own downlink carries
-// (M36a). M31's congestion package adapts what a caller sends to the uplink; this adapts what the SFU sends
-// a listener, which a listener can only make smaller by asking for fewer slots.
+// Package downlink finds how much audio a listener's downlink carries (M36a). M31's congestion package
+// adapts what a caller sends to its uplink; this finds a listener's budget, which the SFU turns into a
+// ceiling on what every sender in the room sends, so that a slow link lowers the call's bitrate and never
+// drops a voice: everyone in a call who speaks is heard.
 //
 // It measures the SFU → listener hop alone, from what the SFU writes on every packet it sends (since M36a):
 // a transport-wide number counted over all of the listener's slots, and abs-send-time. A gap in the numbers
@@ -12,23 +13,21 @@
 // time, against the smallest seen in the last ten seconds, is how long a packet waited in a queue on the way,
 // as congestion reads its uplink's: only differences count, so the two clocks need not agree.
 //
-// A slot is cut when the downlink is full: loss past cutLoss, or a queue standing. Random loss is not a full
-// link, and a cut cannot fix it, so a cut is also the test of which it was: if loss does not fall after it
-// and no queue stood, the cut is undone, and that much loss is the link's own until it rises past it. Once
-// cut, the only way to learn the link carries more is to try more, so after a clean hold a slot is tried
-// again, the hold doubling at each failed try up to maxHold, so that a lifted limit is found within a few
-// seconds. A try that fills a queue is undone at once.
+// The budget is cut when the downlink is full, loss past cutLoss or a queue standing, to a share of what
+// arrived over the last second, which is what the link carried. Random loss is not a full link, and a lower
+// bitrate cannot fix it, so a cut is also the test of which it was: if loss does not fall after it and no
+// queue stood, the cut is undone, and that much loss is the link's own until it rises past it; the room's
+// FEC is sized for it instead. After a clean hold the budget climbs, a share a second, until the link fills
+// again or every voice heard is at the channel's bitrate, where the budget is lifted.
 //
 // Loss is noisy over the windows a call can wait for, and a rule judged at every packet meets its noise
 // often: every window here was lengthened after a model of the link, downlink_test.go's sim, cut on random
 // loss over many seeds. Random loss near the cut line itself, 3% to 5%, is the case it decides worst: the
-// line cannot tell 5% random from 5% overflow, and a minute of three people speaking at once was capped for
-// up to 26 s of it in the model.
+// line cannot tell 5% random from 5% overflow.
 //
-// Nothing here matters while fewer people speak than the cap allows: a slot nobody speaks into sends
-// nothing. So the controller acts only while the cap binds, every slot it allows filled. A slot is filled
-// while its own sequence numbers advance at a speaker's pace, which they do on a lossy link as on a clean
-// one, where counting what arrived would call a slot losing most of its packets empty.
+// Nothing here matters while nobody speaks: a slot nobody speaks into sends nothing, and the budget waits.
+// A slot is filled while its own sequence numbers advance at a speaker's pace, which they do on a lossy link
+// as on a clean one.
 //
 // Every time it reads is handed to it, so a test drives it on a clock of its own.
 package downlink
@@ -37,6 +36,8 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	"github.com/Alexnex31/Norite/backend/voiceproto"
 )
 
 const (
@@ -50,66 +51,99 @@ const (
 	// counted lost is taken back.
 	reorder = 50
 	// decided is the fewest numbers of known outcome a hold's loss is judged on: a second of one slot's
-	// speech. A change is judged on lossWindow of them, and loss alone cuts on cutWindow.
+	// speech. A cut is judged on lossWindow of them, and loss alone cuts on cutWindow.
 	decided = 50
-	// cutLoss is the loss past which the cap comes down a slot: the done-when's 5%. rise is the least loss
-	// must rise past what was found to be the link's own before it cuts again; more when a window's noise is
-	// more (risen). At 8% random loss, five points is two standard deviations of a window of 150, and judged
-	// at every packet it cut every ten seconds.
+	// cutLoss is the loss past which the budget is cut: the done-when's 5%. rise is the least loss must rise
+	// past what was found to be the link's own before it cuts again; more when a window's noise is more
+	// (risen). At 8% random loss, five points is two standard deviations of a window of 150, and judged at
+	// every packet it cut every ten seconds.
 	cutLoss = 0.05
 	rise    = 0.05
 	// forgetOwn is how long a link must stay clean for the loss found to be its own to be forgotten.
 	forgetOwn = 10 * time.Second
 	// cleanLoss is the loss a whole window must stay under for forgetOwn before the link's own loss is
-	// forgotten, and cleanQueue the queue a hold must stay under for a slot to be tried again.
+	// forgotten, and cleanQueue the queue a hold must stay under for the budget to climb.
 	cleanLoss  = 0.02
 	cleanQueue = 30 * time.Millisecond
 	// fullQueue is the queue that, standing for standFor without draining, cuts: a person notices 100 ms
-	// added to a call. A queue that drains is a link catching up, which a cut a moment ago is what makes it:
-	// counted as standing, a try that failed drained over two seconds at two slots and cut a second slot.
+	// added to a call. A queue that drains is a link catching up, which a cut a moment ago is what makes it.
 	// draining is how much it must have fallen to be draining.
 	fullQueue = 100 * time.Millisecond
 	standFor  = time.Second
 	draining  = 10 * time.Millisecond
 	// standingOver is how long the queue is read over to say it stands: the least any packet waited.
 	standingOver = 500 * time.Millisecond
-	// settle is how long after a change its packets start: the subscribe reaching the SFU and its next tick,
-	// on top of the queue that held packets sent before it.
-	settle = 400 * time.Millisecond
-	// spacing is the least time between two changes: the SFU bounds a connection's messages at twenty a
-	// second, and the person's own changes are folded into the same subscribe (M36a's plan, finding 10).
+	// settle is how long after a cut its packets start: the budget reaching the SFU, the SFU's ceiling
+	// reaching each sender and their next frame crossing back, on top of the queue that held packets sent
+	// before it. The worker and the SFU each send a change at once when the last was a second ago.
+	settle = time.Second
+	// spacing is the least time between two cuts: the SFU bounds a connection's messages at twenty a
+	// second, and a cut needs its packets to be judged.
 	spacing = time.Second
-	// minHold and maxHold bound the clean hold before a slot is tried again; it doubles at each failed try
-	// and is back at minHold after forgiveAfter without one. With one failed try in hand, a limit lifted is
-	// found within ten seconds: the done-when's few seconds.
+	// cutTo is the share of what arrived over the last second a cut leaves: what a full link carried, less
+	// room for the queue it built to drain.
+	cutTo = 0.85
+	// climb is how much the budget grows a second while the link stays clean, and headroom how far past what
+	// arrives it may grow, over the share of the budget the senders were using when the climb began. A queue
+	// grows slowly while the senders are a little past the link, and is seen standing seconds later: at
+	// GCC's half more, the model's budget had climbed a quarter past the link by then. Against what arrives
+	// alone, the done-when's tones, which Opus encodes at about 85% of what it is asked for, never climbed
+	// at all. From the floor back to 128 kbps a voice takes under ten seconds, the done-when's.
+	climb    = 0.15
+	headroom = 1.15
+	// leastUse bounds the share a climb measures the senders' use by: under it, nobody speaks loudly enough
+	// to say what the link would carry.
+	leastUse = 0.5
+	// minHold and maxHold bound the clean hold before the budget climbs after a cut; it doubles at each cut
+	// a climb ran into, and is back at minHold after forgiveAfter without one.
 	minHold      = 3 * time.Second
 	maxHold      = 6 * time.Second
 	forgiveAfter = 30 * time.Second
+	// liftAfter is how long every voice heard must stay at the channel's bitrate under the budget before the
+	// budget is lifted.
+	liftAfter = 10 * time.Second
 	// active is how far a slot's sequence numbers must have advanced in the last activeOver for it to count
 	// as filled: a speaker sends fifty packets a second, a silence a comfort-noise update every 400 ms.
 	active     = 20
 	activeOver = time.Second
+	// heardOver is how long a slot anything arrived on counts as a voice for the floor: the SFU's own hold
+	// on a voice that paused (voice.voicesHold), and long enough that a slot a full link starves to a packet
+	// every few hundred milliseconds is never missed.
+	heardOver = 5 * time.Second
 	// slotRing is how many of each slot's arrivals are kept to read that by.
 	slotRing = 64
 	// baseWindow is how long the smallest delay is remembered, in two halves as congestion keeps it.
 	baseWindow = 10 * time.Second
 	// ring is how many numbers are remembered, past the window and the margin with room for a burst.
 	ring = 1024
-	// recent is how many arrivals the standing queue is read over, a second at three slots' rate and more.
-	recent = 256
+	// recent is how many arrivals the standing queue is read over: more than standingOver of every slot
+	// speaking at once.
+	recent = 1024
+	// buckets and bucket are the second what arrived is counted over.
+	buckets = 10
+	bucket  = 100 * time.Millisecond
 	// Slots is the most slots a listener has (session.Slots, which a test holds equal).
-	Slots = 3
+	Slots = voiceproto.ListenerSlots
+	// Floor is the least a voice is sent at for a slow listener (voiceproto.SendFloor).
+	Floor = voiceproto.SendFloor
 	// maxReported bounds the queue a Report gives.
 	maxReported = 10 * time.Second
 )
 
 // Report is what the controller has decided, and what it decided on, for the call's status.
 type Report struct {
-	// Cap is how many slots the downlink carries, at most the ceiling; Capped whether that is fewer.
-	Cap    int
-	Capped bool
-	// Loss is the downlink's loss over its window, and Queue the queue standing on it.
+	// Budget is the audio this downlink carries, in bits a second of payload, or 0 while no budget applies:
+	// the link never filled, or every voice was back at the channel's bitrate for liftAfter. It is what the
+	// SFU is told.
+	Budget int
+	// PerVoice is what the budget leaves each voice heard now, Floor at least and the channel's bitrate at
+	// most, and Limited whether that is under the channel's bitrate: the downlink lowers the call.
+	PerVoice int
+	Limited  bool
+	// Loss is the downlink's loss over its window, Own the share of it found to be the link's own, which a
+	// lower bitrate does not help and the room's FEC is sized for, and Queue the queue standing on it.
 	Loss  float64
+	Own   float64
 	Queue time.Duration
 	// Measurable is whether the SFU writes what the controller reads. Without it nothing adapts.
 	Measurable bool
@@ -132,13 +166,13 @@ type arrival struct {
 
 // Controller is one call's. Packet is called by each slot's reader, and the rest by anyone.
 type Controller struct {
-	mu   sync.Mutex
-	base time.Time
+	mu      sync.Mutex
+	base    time.Time
+	bitrate int
 
-	// cap is what is asked for: the fewer of the person's ceiling and link, what the link was found to carry.
-	// The link's is kept apart, so that a person who caps lower and then lifts their cap comes back to what
-	// the link carries, not to every slot and the overflow that finds it again.
-	ceiling, cap, link int
+	// budget is what the downlink was found to carry, while limited.
+	budget  float64
+	limited bool
 
 	// The numbers: newest is the highest seen, extended past the 16 bits' wrap.
 	nums      [ring]number
@@ -163,44 +197,54 @@ type Controller struct {
 	// least is the standing queue as the last send time left it, which decide reads rather than scan again.
 	least time.Duration
 
+	// What arrived, in payload bits, in each bucket of the last second, and which bucket each counts.
+	bits   [buckets]int64
+	bucket [buckets]int64
+
 	// Slot activity: each slot's newest arrivals, with their sequence numbers.
 	slotAt [Slots][slotRing]slotArrival
 	slotN  [Slots]int
 
-	// A change in effect: when it was made, and the first number that arrived once settled, which it is
-	// judged from. judging is set while a cut or a try awaits its verdict; kind says which.
+	// A cut in effect: when it was made, and the first number that arrived once settled, which it is judged
+	// from. judging is set while it awaits its verdict; before is the budget it cut from, and wasLimited
+	// whether there was one.
 	changedAt  time.Duration
 	changed    bool
 	settledAt  time.Duration
 	judgeFrom  int64
 	judgeSet   bool
-	judging    int // judgeNone, judgeCut or judgeTry
+	judging    bool
+	before     float64
+	wasLimited bool
 	causeLoss  float64
 	queueCut   bool
 	queueSeen  bool
 	ownLoss    float64
 	ownSeen    time.Duration
+	// The climb: whether the link has been clean since cleanSince, from number cleanFrom, and when the
+	// budget last grew. climbed is
+	// whether it grew since the last cut, which a cut then charges to the hold.
 	cleanSince time.Duration
 	cleanFrom  int64
 	clean      bool
+	grewAt     time.Duration
+	climbed    bool
+	use        float64
 	hold       time.Duration
 	lastFail   time.Duration
 	failed     bool
+	// atBitrate is since when every voice heard has been at the channel's bitrate under the budget.
+	atBitrate time.Duration
+	lifting   bool
 
 	// trace, a test's, hears each change and each verdict.
 	trace func(format string, args ...any)
 }
 
-const (
-	judgeNone = iota
-	judgeCut
-	judgeTry
-)
-
-// New starts at ceiling, every slot the person allows: a call starts as it would without the controller.
-func New(ceiling int, now time.Time) *Controller {
-	ceiling = min(max(ceiling, 0), Slots)
-	c := &Controller{base: now, ceiling: ceiling, cap: ceiling, link: Slots, hold: minHold}
+// New starts with no budget, a call as it would be without the controller; bitrate is the channel's, which
+// no voice is sent past.
+func New(bitrate int, now time.Time) *Controller {
+	c := &Controller{base: now, bitrate: max(bitrate, Floor), hold: minHold}
 	c.forget()
 	return c
 }
@@ -213,41 +257,33 @@ func (c *Controller) forget() {
 	}
 }
 
-// SetCeiling is the person's cap changing: the cap is the fewer of it and what the link carries.
-func (c *Controller) SetCeiling(ceiling int) {
+// Report is the decision as it stands, at now.
+func (c *Controller) Report(now time.Time) Report {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ceiling = min(max(ceiling, 0), Slots)
-	if ceiling == c.ceiling {
-		// Every subscribe the person sends sets it, a local mute's too: one that leaves it alone leaves the
-		// controller alone.
-		return
-	}
-	c.ceiling = ceiling
-	// A change still being judged is judged no further: its verdict would move the cap from the person's,
-	// not from what was tried, and a try at three under a person's two that failed left the link at one. A
-	// try is taken back, since nothing showed the link carries it; a cut stands, until a try finds otherwise.
-	if c.judging == judgeTry {
-		c.link--
-	}
-	c.judging, c.queueSeen, c.clean = judgeNone, false, false
-	c.cap = min(c.link, c.ceiling)
-}
-
-// Report is the decision as it stands.
-func (c *Controller) Report() Report {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	at := now.Sub(c.base)
 	loss, _ := c.lossOver(c.newest-reorder-lossWindow+1, c.newest-reorder)
 	// The queue is the SFU's send times read against arrivals, which a hostile one can make anything: it is
 	// reported within maxReported.
-	return Report{Cap: c.cap, Capped: c.cap < c.ceiling, Loss: loss, Queue: min(c.standingQueue(), maxReported),
+	r := Report{PerVoice: c.bitrate, Loss: loss, Own: c.ownLoss, Queue: min(c.standingQueue(), maxReported),
 		Measurable: c.measuring}
+	if c.limited {
+		r.Budget = int(c.budget)
+		r.PerVoice = c.perVoice(c.filled(at))
+		r.Limited = r.PerVoice < c.bitrate
+	}
+	return r
 }
 
-// Packet is one packet received on slot, with the slot's sequence number, the transport-wide number and the
-// send time the SFU wrote, each with whether it was there, and when it arrived.
-func (c *Controller) Packet(slot int, seq uint16, wide uint16, hasWide bool, sendTime uint32, hasTime bool,
+// perVoice is what the budget leaves each of voices.
+func (c *Controller) perVoice(voices int) int {
+	return min(max(int(c.budget)/max(voices, 1), Floor), c.bitrate)
+}
+
+// Packet is one packet received on slot, with its payload's size, the slot's sequence number, the
+// transport-wide number and the send time the SFU wrote, each with whether it was there, and when it
+// arrived.
+func (c *Controller) Packet(slot, size int, seq uint16, wide uint16, hasWide bool, sendTime uint32, hasTime bool,
 	now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -256,6 +292,7 @@ func (c *Controller) Packet(slot int, seq uint16, wide uint16, hasWide bool, sen
 		c.slotAt[slot][c.slotN[slot]%slotRing] = slotArrival{at: at, seq: seq}
 		c.slotN[slot]++
 	}
+	c.count(size, at)
 	if !hasWide {
 		return
 	}
@@ -268,6 +305,33 @@ func (c *Controller) Packet(slot int, seq uint16, wide uint16, hasWide bool, sen
 		c.judgeFrom, c.judgeSet = c.newest, true
 	}
 	c.decide(at)
+}
+
+// count adds a payload of size bytes to what arrived at at.
+func (c *Controller) count(size int, at time.Duration) {
+	if at < 0 {
+		return
+	}
+	b := int64(at / bucket)
+	i := b % buckets
+	if c.bucket[i] != b {
+		c.bucket[i], c.bits[i] = b, 0
+	}
+	c.bits[i] += int64(max(size, 0)) * 8
+}
+
+// received is the payload that arrived over the last buckets-1 whole buckets before at's, in bits a second:
+// the bucket at is in has not filled yet, and counted as whole it read a tenth less than arrived, which held
+// the climb back.
+func (c *Controller) received(at time.Duration) float64 {
+	now := int64(at / bucket)
+	var sum int64
+	for i := range buckets {
+		if d := now - c.bucket[i]; d >= 1 && d < buckets {
+			sum += c.bits[i]
+		}
+	}
+	return float64(sum) * float64(time.Second) / float64((buckets-1)*bucket)
 }
 
 // number takes one transport-wide number in.
@@ -415,27 +479,33 @@ func (c *Controller) filled(at time.Duration) int {
 	return n
 }
 
+// heard is how many slots anything arrived on in the last heardOver.
+func (c *Controller) heard(at time.Duration) int {
+	n := 0
+	for s := range Slots {
+		if c.slotN[s] > 0 && at-c.slotAt[s][(c.slotN[s]-1)%slotRing].at <= heardOver {
+			n++
+		}
+	}
+	return n
+}
+
 // decide is the controller's one step, after each packet.
 func (c *Controller) decide(at time.Duration) {
-	if c.ceiling == 0 {
-		return
-	}
 	queue := c.least
-	// A change is judged before anything else is decided. Until it has settled there is nothing to judge
-	// it on, and what arrives is still the queue and the loss it acted on: read again, they cut a second slot
+	// A cut is judged before anything else is decided. Until it has settled there is nothing to judge it
+	// on, and what arrives is still the queue and the loss it acted on: read again, they cut a second time
 	// before the first was judged, once a queue past 600 ms made settling outlast the spacing.
-	if c.judging != judgeNone {
+	if c.judging {
 		if !c.judgeSet {
 			return
 		}
 		if queue > fullQueue {
 			c.queueSeen = true
 		}
-		loss, known := c.lossOver(c.judgeFrom, c.newest-reorder)
-		// A try that fills a queue has failed, and is undone at once: each moment more is the queue's.
-		// Otherwise a change is judged on a window's worth, which random loss needs to be told from a full
-		// link: on 50 numbers 8% random loss reads anywhere from 2% to 14%.
-		if (c.judging == judgeTry && c.queueSeen) || known >= lossWindow {
+		// Judged on a window's worth, which random loss needs to be told from a full link: on 50 numbers 8%
+		// random loss reads anywhere from 2% to 14%.
+		if loss, known := c.lossOver(c.judgeFrom, c.newest-reorder); known >= lossWindow {
 			c.verdict(loss, at)
 		}
 		return
@@ -443,16 +513,15 @@ func (c *Controller) decide(at time.Duration) {
 	if c.changed && at-c.changedAt < spacing {
 		return
 	}
-	binds := c.filled(at) >= c.cap
-	// What arrived since the last change settled, never what it acted on: cutWindow numbers of it. On 50,
-	// as the plan had it, 3% random loss read past 5% one window in four, and on 150, 2% random loss cut
-	// every half minute. A full link with a queue is cut by its queue, within a second.
+	voices := c.filled(at)
+	// What arrived since the last cut settled, never what it acted on: cutWindow numbers of it. On 50, 3%
+	// random loss read past 5% one window in four, and on 150, 2% random loss cut every half minute. A full
+	// link with a queue is cut by its queue, within a second.
 	from := c.newest - reorder - cutWindow + 1
 	if c.judgeSet {
 		from = max(from, c.judgeFrom)
 	}
 	loss, known := c.lossOver(from, c.newest-reorder)
-	enough := cutWindow
 	// The link's own loss is gone once a whole window has stayed clean for forgetOwn. Forgotten on one
 	// clean window, 8% random loss read clean often enough to be forgotten every few seconds.
 	if known < lossWindow || loss > cleanLoss {
@@ -460,68 +529,97 @@ func (c *Controller) decide(at time.Duration) {
 	} else if c.ownLoss > 0 && at-c.ownSeen >= forgetOwn {
 		c.ownLoss = 0
 	}
-	full := c.standing && at-c.standingSince >= standFor
-	lossy := known >= enough && loss > max(cutLoss, risen(c.ownLoss))
-	if binds && c.cap > 1 && (full || lossy) {
-		c.change(c.cap-1, at)
-		c.judging, c.causeLoss, c.queueCut, c.clean = judgeCut, loss, full, false
-		return
-	}
 	if c.failed && at-c.lastFail > forgiveAfter {
 		c.failed, c.hold = false, minHold
 	}
-	// A slot is tried again once the hold has passed since the last change, and minHold of it was clean
-	// while the cap bound: no queue throughout, and loss over the whole of it under what would cut. The plan
-	// had 2%: a cut kept on a link losing 3% at random then never tried a slot again. The hold is counted from the change, not from when the link came clean, which a queue a
-	// failed try filled takes seconds to drain to: counted from there, a limit lifted after a failed try
-	// took 11 s to find. The loss is judged once, over the whole clean stretch, since judged at every packet
-	// random loss never stayed under any line for three seconds.
-	if !binds || c.cap >= c.ceiling || queue > cleanQueue {
+	full := c.standing && at-c.standingSince >= standFor
+	lossy := known >= cutWindow && loss > max(cutLoss, risen(c.ownLoss))
+	got := c.received(at)
+	if full || lossy {
+		// A budget never asks a voice for less than the floor: nothing below it relieves the link without
+		// dropping somebody, and at the floor what is left to lose is this link's alone. Every slot anything
+		// arrived on counts here, since a link this full starves one of them below a speaker's pace, and
+		// counted by its pace alone the budget fell under three voices' floor and climbed back the longer.
+		to := max(cutTo*got, float64(Floor*max(c.heard(at), 1)))
+		if c.limited {
+			to = min(to, c.budget)
+		}
+		if c.limited && to >= c.budget {
+			return
+		}
+		if c.climbed {
+			c.failed, c.lastFail = true, at
+			c.hold = min(2*c.hold, maxHold)
+		}
+		c.before, c.wasLimited = c.budget, c.limited
+		c.change(to, at)
+		c.judging, c.causeLoss, c.queueCut, c.clean, c.climbed, c.lifting = true, loss, full, false, false, false
+		return
+	}
+	if !c.limited {
+		return
+	}
+	// Nobody speaking at a speaker's pace, comfort noise alone, says nothing of what the link would carry,
+	// and every voice heard is at the channel's bitrate whatever the budget: a minute of quiet lifted it.
+	if queue > cleanQueue || voices == 0 {
 		c.clean = false
 		return
 	}
 	if !c.clean {
-		c.clean, c.cleanSince, c.cleanFrom = true, at, c.newest+1
+		c.clean, c.cleanSince, c.cleanFrom, c.grewAt = true, at, c.newest+1, at
 		return
 	}
-	if at-c.cleanSince < minHold || (c.changed && at-c.changedAt < c.hold) {
+	// The hold is counted from the cut, and minHold of it was clean: the loss over it is judged once, since
+	// judged at every packet random loss never stayed under any line for three seconds.
+	if at-c.cleanSince < minHold || at-c.changedAt < c.hold {
+		c.grewAt = at
 		return
 	}
-	if held, n := c.lossOver(c.cleanFrom, c.newest-reorder); n >= decided && held > max(cutLoss, risen(c.ownLoss)) {
-		c.clean = false // not clean after all: the hold starts again
-		return
+	if !c.climbed {
+		if held, n := c.lossOver(c.cleanFrom, c.newest-reorder); n >= decided && held > max(cutLoss, risen(c.ownLoss)) {
+			c.clean = false // not clean after all: the hold starts again
+			return
+		}
+		c.use = min(max(got/c.budget, leastUse), 1)
 	}
-	c.change(c.cap+1, at)
-	c.judging, c.clean = judgeTry, false
+	// Every voice at the channel's bitrate under the budget for liftAfter: the budget is lifted.
+	if c.perVoice(voices) >= c.bitrate {
+		if !c.lifting {
+			c.lifting, c.atBitrate = true, at
+		} else if at-c.atBitrate >= liftAfter {
+			c.lift(at)
+			return
+		}
+	} else {
+		c.lifting = false
+	}
+	grown := c.budget * (1 + climb*(at-c.grewAt).Seconds())
+	c.grewAt = at
+	ceiling := max(c.budget, headroom*got/c.use)
+	c.budget = min(grown, ceiling, float64(c.bitrate*Slots))
+	c.climbed = true
 }
 
-// verdict judges the change in effect on the loss since it settled.
+// verdict judges the cut in effect on the loss since it settled.
 func (c *Controller) verdict(loss float64, at time.Duration) {
 	if c.trace != nil {
-		c.trace("%v: verdict %d on %d, loss %.3f against %.3f, queue %v/%v, own %.3f", at, c.judging, c.cap, loss,
+		c.trace("%v: verdict on %.0f, loss %.3f against %.3f, queue %v/%v, own %.3f", at, c.budget, loss,
 			c.causeLoss, c.queueCut, c.queueSeen, c.ownLoss)
 	}
-	kind := c.judging
-	c.judging = judgeNone
-	switch kind {
-	case judgeCut:
-		// Loss that did not halve, or that is still past half the cut line, with no queue to say the link was
-		// full, was the link's own: fewer slots carried just as badly. The cut is undone, and that much loss no
-		// longer cuts. A window that read high made a cause that halved by chance, and 3% random loss kept a
-		// cut it did not need.
-		if !c.queueCut && !c.queueSeen && (loss >= c.causeLoss/2 || loss > cutLoss/2) {
-			// Measured over everything the ring holds, a thousand numbers, the most found so far: a window of
-			// 150 read 8% random loss as anywhere from 5% to 11%, and the next window reading high cut again.
-			long, _ := c.lossOver(c.newest-ring+reorder+1, c.newest-reorder)
-			c.ownLoss = max(c.ownLoss, loss, long)
-			c.change(c.cap+1, at)
+	c.judging = false
+	// Loss that did not halve, or that is still past half the cut line, with no queue to say the link was
+	// full, was the link's own: a lower bitrate carried just as badly. The cut is undone, and that much loss
+	// no longer cuts. A window that read high made a cause that halved by chance, and 3% random loss kept a
+	// cut it did not need.
+	if !c.queueCut && !c.queueSeen && (loss >= c.causeLoss/2 || loss > cutLoss/2) {
+		// Measured over everything the ring holds, a thousand numbers, the most found so far: a window of
+		// 150 read 8% random loss as anywhere from 5% to 11%, and the next window reading high cut again.
+		long, _ := c.lossOver(c.newest-ring+reorder+1, c.newest-reorder)
+		c.ownLoss = max(c.ownLoss, loss, long)
+		if c.trace != nil {
+			c.trace("%v: undone, own %.3f", at, c.ownLoss)
 		}
-	case judgeTry:
-		if c.queueSeen || loss > max(cutLoss, risen(c.ownLoss)) {
-			c.change(c.cap-1, at)
-			c.failed, c.lastFail = true, at
-			c.hold = min(2*c.hold, maxHold)
-		}
+		c.budget, c.limited = c.before, c.wasLimited
 	}
 	c.queueSeen = false
 }
@@ -535,16 +633,23 @@ func risen(own float64) float64 {
 	return own + max(rise, 3*math.Sqrt(own*(1-own)/lossWindow))
 }
 
-// change sets the cap, starting the wait for its packets.
-func (c *Controller) change(to int, at time.Duration) {
+// change sets the budget, starting the wait for its packets.
+func (c *Controller) change(to float64, at time.Duration) {
 	if c.trace != nil {
-		c.trace("%v: %d -> %d, own %.3f", at, c.cap, to, c.ownLoss)
+		c.trace("%v: %.0f -> %.0f, own %.3f", at, c.budget, to, c.ownLoss)
 	}
-	c.cap = min(max(to, 1), c.ceiling)
-	c.link = c.cap
+	c.budget, c.limited = to, true
 	c.changed, c.changedAt, c.judgeSet = true, at, false
-	// Packets sent before the change are still in the queue: they arrive within settle and the longest any
+	// Packets sent before the cut are still in the queue: they arrive within settle and the longest any
 	// packet has just waited.
 	_, most := c.queues()
 	c.settledAt = settle + most
+}
+
+// lift ends the budget: every voice was back at the channel's bitrate under it.
+func (c *Controller) lift(at time.Duration) {
+	if c.trace != nil {
+		c.trace("%v: %.0f lifted", at, c.budget)
+	}
+	c.budget, c.limited, c.lifting, c.climbed, c.clean = 0, false, false, false, false
 }

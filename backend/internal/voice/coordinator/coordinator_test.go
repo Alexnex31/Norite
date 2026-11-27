@@ -6,6 +6,7 @@ package coordinator
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/Alexnex31/Norite/backend/internal/voice"
 	"github.com/Alexnex31/Norite/backend/internal/voice/voicetest"
 	"github.com/Alexnex31/Norite/backend/migrations"
+	"github.com/Alexnex31/Norite/backend/voiceproto"
 )
 
 func TestMain(m *testing.M) { dbtest.Main(m) }
@@ -398,6 +400,34 @@ func TestAFullChannelSpendsNoBudget(t *testing.T) {
 		event, payload := f.join(t, f.member, "member", sdp)
 		require.Equal(t, gatewayproto.EventVoiceJoinRefused, event)
 		require.Equal(t, gatewayproto.VoiceFull, payload.(gatewayproto.VoiceJoinRefused).Code, "retry %d", i)
+	}
+}
+
+// A call holds no more than the SFU's room whatever the channel says (M36a): every listener receives on
+// one slot fewer than the room, so a 21st caller would go unheard by somebody. A channel with no limit and
+// one stored at 99 before M36a both refuse the account past it, and take it once a place frees.
+func TestACallHoldsNoMoreThanTheRoom(t *testing.T) {
+	for name, limit := range map[string]any{"no limit": nil, "a limit stored past the room": 99} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.exec(t, `UPDATE channels SET user_limit = $2 WHERE id = $1`, int64(f.channel), limit)
+			// The room's other callers, as rows: what the count reads.
+			for i := range voiceproto.MaxRoom {
+				u := f.ids.MustNext()
+				f.exec(t, `INSERT INTO users (id, username, email, display_name, created_at, updated_at)
+				           VALUES ($1,$2::text,$2::text||'@example.test',$2::text,now(),now())`, int64(u),
+					fmt.Sprintf("caller%d", i))
+				f.exec(t, `INSERT INTO voice_states (connection_id, guild_id, channel_id, user_id, session_id,
+				           device_id) VALUES ($1,$2,$3,$4,$5,$5)`, int64(f.ids.MustNext()), int64(f.guild),
+					int64(f.channel), int64(u), fmt.Sprintf("s%d", i))
+			}
+			event, payload := f.join(t, f.member, "member", f.offer(t))
+			require.Equal(t, gatewayproto.EventVoiceJoinRefused, event)
+			require.Equal(t, gatewayproto.VoiceFull, payload.(gatewayproto.VoiceJoinRefused).Code)
+			f.exec(t, `DELETE FROM voice_states WHERE session_id = 's0'`)
+			event, payload = f.join(t, f.member, "member", f.offer(t))
+			require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+		})
 	}
 }
 

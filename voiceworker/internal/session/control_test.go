@@ -203,20 +203,16 @@ func TestASubscriptionWaitsForTheSFUsReady(t *testing.T) {
 	require.Len(t, dc.seen(), 2, "a subscribe after ready is sent at once")
 }
 
-// What the downlink carries is asked for as the audio kind's own cap, beside the person's over every kind,
-// and only while it is fewer than the person allows (M36a); the report goes to the daemon when the cap
-// changes, and not for every reading.
-func TestTheDownlinksCapIsAskedForBesideThePersons(t *testing.T) {
+// What the downlink carries goes to the SFU as a downlink message (M36a), never as a cap: a cut at once, a
+// climb a second after the last, nothing while no budget applies; and to the daemon when the limit
+// changes, not for every reading. The subscribe stays the person's alone.
+func TestTheDownlinksBudgetIsToldToTheSFU(t *testing.T) {
 	c := newControl(dsp.AllOn())
 	defer c.stop()
 	dc := &sends{}
 	c.dc, c.ready = dc, true
-	subscribe := func(capAll, capAudio *int) string {
-		m := voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: []string{}, Drop: []string{}, Cap: capAll}
-		if capAudio != nil {
-			m.Caps = &voiceproto.Caps{Audio: capAudio}
-		}
-		b, err := voiceproto.Encode(m)
+	downlinkMsg := func(budget int, loss float64) string {
+		b, err := voiceproto.Encode(voiceproto.Downlink{Op: voiceproto.OpDownlink, Budget: budget, Loss: loss})
 		require.NoError(t, err)
 		return string(b)
 	}
@@ -229,51 +225,121 @@ func TestTheDownlinksCapIsAskedForBesideThePersons(t *testing.T) {
 			return voiceipc.Downlink{}
 		}
 	}
+	at := time.Now()
 
-	c.onDownlink(downlinkReport(3, false, true))
-	require.Equal(t, voiceipc.Downlink{Streams: 3, Measurable: true}, report())
-	require.Empty(t, dc.seen(), "a subscribe for a downlink that carries every slot")
+	c.onDownlink(downlink.Report{PerVoice: 128_000, Measurable: true}, at)
+	require.Equal(t, voiceipc.Downlink{Bitrate: 128_000, Measurable: true}, report())
+	require.Empty(t, dc.seen(), "a downlink message with no budget to tell")
 
-	two := 2
-	c.onDownlink(downlinkReport(2, true, true))
-	require.Equal(t, voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.091, QueueMs: 140, Measurable: true},
+	limited := downlink.Report{Budget: 240_000, PerVoice: 80_000, Limited: true, Loss: 0.0914, Own: 0.0812,
+		Queue: 140 * time.Millisecond, Measurable: true}
+	c.onDownlink(limited, at)
+	require.Equal(t, voiceipc.Downlink{Bitrate: 80_000, Limited: true, Loss: 0.091, QueueMs: 140, Measurable: true},
 		report())
-	require.Equal(t, []string{subscribe(nil, &two)}, dc.seen())
+	require.Equal(t, []string{downlinkMsg(240_000, 0.081)}, dc.seen())
 
-	// The same decision again asks for nothing and reports nothing.
-	c.onDownlink(downlinkReport(2, true, true))
-	require.Len(t, dc.seen(), 1)
+	// The same again tells nobody anything; a climb waits for raiseEvery, a cut does not, and the bitrate a
+	// voice reaches us at waits for reportEvery.
+	c.onDownlink(limited, at.Add(100*time.Millisecond))
+	climbed := limited
+	climbed.Budget, climbed.PerVoice = 250_000, 83_333
+	c.onDownlink(climbed, at.Add(raiseEvery/2))
+	require.Len(t, dc.seen(), 1, "a climb told before raiseEvery")
 	select {
 	case d := <-c.downOut:
-		t.Fatalf("a report of nothing new: %+v", d)
+		t.Fatalf("a report before reportEvery of a bitrate climbing: %+v", d)
 	default:
 	}
+	c.onDownlink(climbed, at.Add(raiseEvery))
+	require.Equal(t, downlinkMsg(250_000, 0.081), dc.seen()[1])
+	select {
+	case d := <-c.downOut:
+		t.Fatalf("a report before reportEvery of a bitrate climbing: %+v", d)
+	default:
+	}
+	c.onDownlink(climbed, at.Add(reportEvery))
+	require.Equal(t, 83_333, report().Bitrate)
+	cut := climbed
+	cut.Budget = 200_000
+	c.onDownlink(cut, at.Add(reportEvery+100*time.Millisecond))
+	require.Equal(t, downlinkMsg(200_000, 0.081), dc.seen()[2], "a cut waited")
 
-	// The person's own change keeps the downlink's cap in the same subscribe.
-	three := 3
-	c.subscribe(voiceipc.Subscribe{Drop: []string{}, Cap: &three})
-	require.Equal(t, subscribe(&three, &two), dc.seen()[1])
-
-	c.onDownlink(downlinkReport(3, false, true))
-	require.Equal(t, subscribe(&three, nil), dc.seen()[2], "a cap lifted is asked for lifted")
+	// A subscribe carries the person's cap and never a cap of the downlink's.
+	two := 2
+	c.subscribe(voiceipc.Subscribe{Drop: []string{}, Cap: &two})
+	want, err := voiceproto.Encode(voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: []string{}, Drop: []string{},
+		Cap: &two})
+	require.NoError(t, err)
+	require.Equal(t, string(want), dc.seen()[3])
 }
 
-// The person's cap is the downlink's ceiling: with one person allowed, the controller never asks for more.
-func TestThePersonsCapIsTheDownlinksCeiling(t *testing.T) {
+// What the SFU asks this call to send is applied as it says, within the floor and a channel's bitrate, and
+// the daemon is told when it lowers this call. One out of bounds is dropped.
+func TestWhatTheSFUAsksIsBounded(t *testing.T) {
 	c := newControl(dsp.AllOn())
 	defer c.stop()
-	one := 1
-	c.subscribe(voiceipc.Subscribe{Drop: []string{}, Cap: &one})
-	require.Equal(t, 1, c.down.Report().Cap)
-	c.subscribe(voiceipc.Subscribe{Drop: []string{}})
-	require.Equal(t, Slots, c.down.Report().Cap)
+	c.setBitrate(128_000)
+	send := func(raw string) { c.onSend([]byte(raw)) }
+	sending := func() voiceipc.Sending {
+		select {
+		case s := <-c.sendingOut:
+			return s
+		default:
+			t.Fatal("nothing was handed over")
+			return voiceipc.Sending{}
+		}
+	}
+	send(`{"op":"send","max_bitrate":40000,"fec_loss":0.08}`)
+	ceiling, loss := c.sendLimits()
+	require.Equal(t, 40_000, ceiling)
+	require.Equal(t, 8, loss)
+	require.Equal(t, voiceipc.Sending{Bitrate: 40_000, Lowered: true}, sending())
+	for _, raw := range []string{
+		`{"op":"send","max_bitrate":31999,"fec_loss":0}`,
+		`{"op":"send","max_bitrate":224001,"fec_loss":0}`,
+		`{"op":"send","max_bitrate":64000,"fec_loss":0.26}`,
+		`{"op":"send","max_bitrate":64000,"fec_loss":-0.01}`,
+		`{"op":"send","max_bitrate":64000}`,
+	} {
+		send(raw)
+		ceiling, loss = c.sendLimits()
+		require.Equal(t, 40_000, ceiling, raw)
+		require.Equal(t, 8, loss, raw)
+	}
+	send(`{"op":"send","max_bitrate":0,"fec_loss":0}`)
+	ceiling, _ = c.sendLimits()
+	require.Zero(t, ceiling)
+	require.Equal(t, voiceipc.Sending{Bitrate: 128_000}, sending())
+	// A ceiling past the channel's own lowers nothing.
+	send(`{"op":"send","max_bitrate":200000,"fec_loss":0}`)
+	require.Equal(t, voiceipc.Sending{Bitrate: 128_000}, sending())
 }
 
-// downlinkReport is a controller's decision as the tests above hand it to the control.
-func downlinkReport(streams int, capped, measurable bool) downlink.Report {
-	r := downlink.Report{Cap: streams, Capped: capped, Measurable: measurable}
-	if capped {
-		r.Loss, r.Queue = 0.0914, 140*time.Millisecond
-	}
-	return r
+// settings is an encoder that keeps what it is set to.
+type settings struct {
+	opus.Encoder
+	bitrate, loss int
+}
+
+func (e *settings) SetBitrate(b int) error { e.bitrate = b; return nil }
+func (e *settings) SetLoss(l int) error    { e.loss = l; return nil }
+
+// What the room asks this call to send reaches the encoder (M36a): the lower of M31's bitrate and the room's
+// ceiling, and FEC for the more of this uplink's loss and the listeners', within M31's bound. M31's
+// controller is not told, and climbs as the uplink allows.
+func TestTheRoomsCeilingAndLossReachTheEncoder(t *testing.T) {
+	enc := &settings{}
+	m := &media{s: &Session{cc: testController(), ctl: newControl(dsp.AllOn())}, enc: enc, base: time.Now()}
+	require.NoError(t, m.adapt())
+	require.Equal(t, opus.DefaultEncoderOptions().Bitrate, enc.bitrate, "no ceiling: M31's")
+	m.s.ctl.onSend([]byte(`{"op":"send","max_bitrate":40000,"fec_loss":0.12}`))
+	require.NoError(t, m.adapt())
+	require.Equal(t, 40_000, enc.bitrate)
+	require.Equal(t, 12, enc.loss)
+	b, _ := m.s.cc.Target()
+	require.Equal(t, opus.DefaultEncoderOptions().Bitrate, b, "M31's controller was told the room's ceiling")
+	m.s.ctl.onSend([]byte(`{"op":"send","max_bitrate":0,"fec_loss":0.25}`))
+	require.NoError(t, m.adapt())
+	require.Equal(t, opus.DefaultEncoderOptions().Bitrate, enc.bitrate, "a ceiling lifted")
+	require.Equal(t, 25, enc.loss)
 }

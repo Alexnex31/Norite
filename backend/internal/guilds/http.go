@@ -324,7 +324,7 @@ type createChannelRequest struct {
 	Position  int32   `json:"position"`
 	NSFW      bool    `json:"nsfw"`
 	Bitrate   *int32  `json:"bitrate" validate:"omitempty,min=16000,max=224000"`
-	UserLimit *int32  `json:"user_limit" validate:"omitempty,min=0,max=99"`
+	UserLimit *int32  `json:"user_limit" validate:"omitempty,min=0,max=20"`
 }
 
 func (h *Handler) createChannel(w http.ResponseWriter, r *http.Request) {
@@ -373,7 +373,7 @@ type updateChannelRequest struct {
 	Position   *int32  `json:"position"`
 	NSFW       *bool   `json:"nsfw"`
 	Bitrate    *int32  `json:"bitrate" validate:"omitempty,min=16000,max=224000"`
-	UserLimit  *int32  `json:"user_limit" validate:"omitempty,min=0,max=99"`
+	UserLimit  *int32  `json:"user_limit" validate:"omitempty,min=0,max=20"`
 }
 
 func (h *Handler) updateChannel(w http.ResponseWriter, r *http.Request) {

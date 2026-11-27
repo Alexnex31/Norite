@@ -14,6 +14,7 @@ import (
 	"github.com/Alexnex31/Norite/daemon/voiceipc"
 	"github.com/Alexnex31/Norite/voiceworker/internal/downlink"
 	"github.com/Alexnex31/Norite/voiceworker/internal/dsp"
+	"github.com/Alexnex31/Norite/voiceworker/internal/opus"
 )
 
 // What the call says beside its media (M34): who the SFU says is speaking, who fills each slot, whom the
@@ -21,9 +22,10 @@ import (
 // doing. The SFU is an instance's, a stranger's: what it says is bounded here, where it is kept, and an id
 // that is not one drops the message.
 //
-// Since M36a, also how many people the downlink carries: the subscribe asks for the person's cap over
-// every kind, as M34 did, and for what the downlink controller found it carries as the audio kind's own,
-// so the SFU fills the fewer of the two.
+// Since M36a, also what the downlink carries and what the room asks this call to send: the downlink
+// controller's budget goes to the SFU as a downlink message, the SFU answers every sender with one ceiling
+// for the room, the least any listener's budget leaves a voice, and send applies it. Nothing here makes
+// the person hear fewer people: the subscribe's cap is theirs alone.
 
 // speakingEvery spaces the speaking lists the worker hands the daemon. The SFU sends one each time the list
 // changes, up to ten a second, and the daemon kills a worker past fifty frames a second: a talkative room
@@ -37,9 +39,16 @@ const (
 	maxSources = 4 * voiceproto.MaxSubscribeList
 )
 
-// downlinkEvery is how often the call reads its downlink's controller, which spaces its own changes a
-// second apart: a change waits this long at most to be asked for.
-const downlinkEvery = 100 * time.Millisecond
+// downlinkEvery is how often the call reads its downlink's controller, which spaces its own cuts a second
+// apart: a cut waits this long at most to be told. raiseEvery spaces a budget climbing, to the SFU, which
+// spaces what it asks the senders the same way: the climb is held to what arrives, so each hop's wait
+// slows it, and a second each way held the done-when's to 5% a second. reportEvery spaces the bitrate it
+// leaves a voice, to the daemon.
+const (
+	downlinkEvery = 100 * time.Millisecond
+	raiseEvery    = 250 * time.Millisecond
+	reportEvery   = time.Second
+)
 
 // textSender is the data channel as a subscribe is sent on it: *webrtc.DataChannel.
 type textSender interface{ SendText(string) error }
@@ -77,15 +86,25 @@ type control struct {
 	want   atomic.Pointer[dsp.Settings]
 	dspOut chan voiceipc.DSP
 
-	// down decides how many slots the downlink carries (M36a), and adapted is what it found, asked for as the
-	// audio kind's cap, or nil while it carries every slot the person allows. downOut holds the newest
-	// report of it not yet taken, and reported the last one handed over. fixed leaves the SFU uncapped
-	// whatever the controller says: a test's call without M36a.
-	down     *downlink.Controller
-	adapted  *int
-	downOut  chan voiceipc.Downlink
-	reported *voiceipc.Downlink
-	fixed    bool
+	// down finds what the downlink carries (M36a), and bitrate is the channel's, which the call starts at.
+	// budget is the last downlink message the SFU was sent, once one has, and budgetAt when. downOut holds
+	// the newest report of it not yet taken, and reported the last one handed over, at reportedAt. fixed
+	// tells the SFU nothing whatever the controller says: a test's call without M36a.
+	down       atomic.Pointer[downlink.Controller]
+	bitrate    int
+	budget     voiceproto.Downlink
+	budgetSent bool
+	budgetAt   time.Time
+	downOut    chan voiceipc.Downlink
+	reported   *voiceipc.Downlink
+	reportedAt time.Time
+	fixed      bool
+	// ceiling is what the SFU asks this call to send at most, in bits a second, 0 for the channel's own,
+	// and roomLoss the loss it asks the FEC to be sized for, in percent: send reads both without the lock.
+	// sendingOut holds the newest report of them not yet taken.
+	ceiling    atomic.Int64
+	roomLoss   atomic.Int64
+	sendingOut chan voiceipc.Sending
 	// watching is closed by stop, which ends watch.
 	watching chan struct{}
 	stopOnce sync.Once
@@ -94,8 +113,10 @@ type control struct {
 func newControl(processing dsp.Settings) *control {
 	c := &control{sources: map[uint32]string{}, seen: map[uint32]string{}, drop: map[string]bool{},
 		speakingOut: make(chan voiceipc.Speaking, 1), dspOut: make(chan voiceipc.DSP, 1),
-		down: downlink.New(Slots, time.Now()), downOut: make(chan voiceipc.Downlink, 1),
+		bitrate: opus.DefaultEncoderOptions().Bitrate,
+		downOut: make(chan voiceipc.Downlink, 1), sendingOut: make(chan voiceipc.Sending, 1),
 		watching: make(chan struct{})}
+	c.down.Store(downlink.New(c.bitrate, time.Now()))
 	c.want.Store(&processing)
 	c.muted.Store(&map[uint32]bool{})
 	return c
@@ -119,13 +140,22 @@ func (c *control) onReady() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ready = true
-	if len(c.drop) > 0 || c.cap != nil || c.adapted != nil {
+	if len(c.drop) > 0 || c.cap != nil {
 		c.sendSubscribeLocked()
 	}
 }
 
-// watch reads the downlink's controller every downlinkEvery until the call stops, and asks the SFU for
-// what it decided.
+// setBitrate is the channel's bitrate, as the answer named it: the downlink's controller measures from it.
+// Called before the call is ready, which is when anything starts reading the controller.
+func (c *control) setBitrate(bitrate int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bitrate = bitrate
+	c.down.Store(downlink.New(bitrate, time.Now()))
+}
+
+// watch reads the downlink's controller every downlinkEvery until the call stops, and tells the SFU and the
+// daemon what it found.
 func (c *control) watch() {
 	t := time.NewTicker(downlinkEvery)
 	defer t.Stop()
@@ -133,43 +163,77 @@ func (c *control) watch() {
 		select {
 		case <-c.watching:
 			return
-		case <-t.C:
-			c.onDownlink(c.down.Report())
+		case now := <-t.C:
+			c.onDownlink(c.down.Load().Report(now), now)
 		}
 	}
 }
 
-// onDownlink takes the controller's decision: a new cap is asked for, and the report handed over when the
-// cap or whether it can be measured has changed. The loss and the queue in it are as they were then.
-func (c *control) onDownlink(r downlink.Report) {
+// onDownlink takes what the controller found at now. The SFU is told the budget and the link's own loss:
+// at once when the budget comes down or the loss rises, since each moment more is this link's queue, and
+// raiseEvery after the last otherwise. The daemon is told when the limit or whether it can be measured
+// changes, and the bitrate a voice reaches us at reportEvery after the last.
+func (c *control) onDownlink(r downlink.Report, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	rep := voiceipc.Downlink{Streams: r.Cap, Capped: r.Capped, Loss: math.Round(r.Loss*1000) / 1000,
+	rep := voiceipc.Downlink{Bitrate: r.PerVoice, Limited: r.Limited, Loss: math.Round(r.Loss*1000) / 1000,
 		QueueMs: int(r.Queue / time.Millisecond), Measurable: r.Measurable}
 	if c.fixed {
-		rep.Streams, rep.Capped = min(Slots, capOf(c.cap)), false
+		rep.Bitrate, rep.Limited = c.bitrate, false
 	}
-	if c.reported == nil || c.reported.Streams != rep.Streams || c.reported.Capped != rep.Capped ||
-		c.reported.Measurable != rep.Measurable {
-		c.reported = &rep
+	if c.reported == nil || c.reported.Limited != rep.Limited || c.reported.Measurable != rep.Measurable ||
+		c.reported.Bitrate != rep.Bitrate && now.Sub(c.reportedAt) >= reportEvery {
+		c.reported, c.reportedAt = &rep, now
 		latest(c.downOut, rep)
 	}
-	var adapted *int
-	if rep.Capped {
-		adapted = &rep.Streams
+	if c.fixed || c.dc == nil || !c.ready {
+		return
 	}
-	if (adapted == nil) != (c.adapted == nil) || adapted != nil && *adapted != *c.adapted {
-		c.adapted = adapted
-		c.sendSubscribeLocked()
+	m := voiceproto.Downlink{Op: voiceproto.OpDownlink, Budget: r.Budget, Loss: math.Round(r.Own*1000) / 1000}
+	if c.budgetSent && m == c.budget || !c.budgetSent && m.Budget == 0 && m.Loss == 0 {
+		return
+	}
+	lowers := !c.budgetSent || m.Loss > c.budget.Loss || m.Budget != 0 && (c.budget.Budget == 0 ||
+		m.Budget < c.budget.Budget)
+	if !lowers && now.Sub(c.budgetAt) < raiseEvery {
+		return
+	}
+	if b, err := voiceproto.Encode(m); err == nil && c.dc.SendText(string(b)) == nil {
+		c.budget, c.budgetSent, c.budgetAt = m, true, now
 	}
 }
 
-// capOf is how many slots a cap allows: all of them when it is nil.
-func capOf(cap *int) int {
-	if cap == nil {
-		return Slots
+// onSend takes what the SFU asks this call to send (M36a). A ceiling outside the floor and what a channel may
+// send, or a loss past the room's bound, drops the message: the SFU is a stranger's.
+func (c *control) onSend(b []byte) {
+	if c == nil {
+		return
 	}
-	return *cap
+	var m voiceproto.Send
+	if voiceproto.Decode(b, &m) != nil || m.MaxBitrate != 0 && (m.MaxBitrate < voiceproto.SendFloor ||
+		m.MaxBitrate > voiceproto.MaxSendBitrate) || !(m.FECLoss >= 0 && m.FECLoss <= voiceproto.MaxRoomLoss) {
+		return
+	}
+	c.ceiling.Store(int64(m.MaxBitrate))
+	c.roomLoss.Store(int64(math.Round(m.FECLoss * 100)))
+	c.mu.Lock()
+	bitrate := c.bitrate
+	c.mu.Unlock()
+	rep := voiceipc.Sending{Bitrate: bitrate}
+	if m.MaxBitrate != 0 && m.MaxBitrate < bitrate {
+		rep = voiceipc.Sending{Bitrate: m.MaxBitrate, Lowered: true}
+	}
+	latest(c.sendingOut, rep)
+}
+
+// sendLimits is the most the SFU asks this call to send at, 0 for no limit of the room's, and the loss in
+// percent it asks the FEC to be sized for: send's to read, as adapt does, on a test's media with no control
+// too.
+func (c *control) sendLimits() (ceiling, lossPercent int) {
+	if c == nil {
+		return 0, 0
+	}
+	return int(c.ceiling.Load()), int(c.roomLoss.Load())
 }
 
 // onSlots takes the SFU's slot map, whole.
@@ -246,8 +310,6 @@ func (c *control) subscribe(s voiceipc.Subscribe) {
 		c.drop[u] = true
 	}
 	c.cap = s.Cap
-	// The person's cap is the downlink's ceiling: it never asks for more.
-	c.down.SetCeiling(min(capOf(s.Cap), Slots))
 	c.remuteLocked()
 	c.sendSubscribeLocked()
 }
@@ -269,11 +331,9 @@ func (c *control) sendSubscribeLocked() {
 	if c.dc == nil || !c.ready {
 		return
 	}
+	// Never Caps: the downlink lowers the room's bitrate, and only the person hears fewer people (M36a).
 	m := voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: []string{}, Drop: make([]string, 0, len(c.drop)),
 		Cap: c.cap}
-	if c.adapted != nil {
-		m.Caps = &voiceproto.Caps{Audio: c.adapted}
-	}
 	for u := range c.drop {
 		m.Drop = append(m.Drop, u)
 	}

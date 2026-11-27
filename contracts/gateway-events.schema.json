@@ -1567,8 +1567,8 @@
                 "offer": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 12288,
-                  "description": "The SDP offer, which need carry no candidate: the SFU is ICE-lite and learns the client's addresses from its checks. Under M26's 12 KiB bound."
+                  "maxLength": 16384,
+                  "description": "The SDP offer, which need carry no candidate: the SFU is ICE-lite and learns the client's addresses from its checks. Under the SFU's 16 KiB bound, M26's 12 KiB until M36a's nineteen slots."
                 },
                 "supports_video": {
                   "type": "boolean",

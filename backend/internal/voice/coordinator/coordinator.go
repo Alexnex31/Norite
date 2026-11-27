@@ -52,6 +52,7 @@ import (
 	"github.com/Alexnex31/Norite/backend/internal/voice"
 	"github.com/Alexnex31/Norite/backend/internal/voice/turn"
 	"github.com/Alexnex31/Norite/backend/internal/voice/voicestate"
+	"github.com/Alexnex31/Norite/backend/voiceproto"
 )
 
 // ChannelGuildVoice is channels.type for a voice channel. guilds.ChannelGuildVoice is the same value, and
@@ -425,10 +426,13 @@ func provisionCode(err error) string {
 }
 
 // channelFull reports whether user_limit leaves no place for userID. An account already in the channel on
-// another machine takes no new place.
+// another machine takes no new place. A call holds no more than the SFU's room, voiceproto.MaxRoom, whatever
+// the channel says (M36a): every listener receives on one slot fewer than that, so a call past it would
+// leave somebody unheard, and a channel stored past it before M36a counts as it.
 func (c *Coordinator) channelFull(ctx context.Context, q *db.Queries, row db.Channel, userID snowflake.ID) (bool, error) {
-	if row.UserLimit == nil || *row.UserLimit <= 0 {
-		return false, nil
+	limit := int64(voiceproto.MaxRoom)
+	if row.UserLimit != nil && *row.UserLimit > 0 {
+		limit = min(limit, int64(*row.UserLimit))
 	}
 	others, err := q.CountVoiceChannelUsers(ctx, db.CountVoiceChannelUsersParams{
 		ChannelID: row.ID, UserID: int64(userID),
@@ -436,7 +440,7 @@ func (c *Coordinator) channelFull(ctx context.Context, q *db.Queries, row db.Cha
 	if err != nil {
 		return false, err
 	}
-	return others >= int64(*row.UserLimit), nil
+	return others >= limit, nil
 }
 
 // record writes the call's row and tells the channel, under the channel's lock so user_limit holds against

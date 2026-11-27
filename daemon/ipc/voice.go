@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Alexnex31/Norite/backend/voiceproto"
 )
 
 // The requests about voice calls (M28; M34 adds mute, deafen and the rest).
@@ -61,8 +63,9 @@ const (
 // most the SFU takes in one subscribe.
 const MaxLocalMutes = 64
 
-// MaxStreams is the most people a call is heard from at once: the slots the worker receives on.
-const MaxStreams = 3
+// MaxStreams is the most people a call is heard from at once: the slots the worker receives on, everybody
+// else in a full room (M36a).
+const MaxStreams = voiceproto.ListenerSlots
 
 // PathVoiceLocalMute and PathVoiceLocalUnmute are POST (M34): mute user for this account alone, in every
 // call until the sign-in ends, or hear them again. A local mute is never a report: the two are separate
@@ -98,11 +101,13 @@ func IsUserID(s string) bool {
 
 // VoiceStreams reads the number out of a PathVoiceStreams path, and reports whether it is 0 to MaxStreams.
 func VoiceStreams(path string) (int, bool) {
-	n, cut := strings.CutPrefix(path, pathVoiceStreams)
-	if !cut || len(n) != 1 || n[0] < '0' || n[0] > '0'+MaxStreams {
+	s, cut := strings.CutPrefix(path, pathVoiceStreams)
+	n, err := strconv.Atoi(s)
+	// Written as PathVoiceStreams writes it, so 07 or +7 is no number of streams.
+	if !cut || err != nil || n < 0 || n > MaxStreams || strconv.Itoa(n) != s {
 		return 0, false
 	}
-	return int(n[0] - '0'), true
+	return n, true
 }
 
 // PathVoiceJoin is POST: join a voice channel, ending any call already joined. It answers a VoiceStatus
@@ -409,10 +414,14 @@ type VoiceStatus struct {
 	// DSP is what the call's audio processing is doing, as its worker last said, where Processing is what
 	// was asked: nil before it has said and with no call.
 	DSP *VoiceDSP `json:"dsp"`
-	// Downlink is how many people the call's downlink carries (M36a), while it carries fewer than the
-	// person allows: the worker found that a slot more lost too much or queued. Nil when it carries every
-	// one, with no call, and when the voice server writes nothing to measure it by.
+	// Downlink is what this account's downlink leaves each voice it hears (M36a), while that is under the
+	// channel's bitrate: the worker found more lost too much or queued, and the voice server lowers the whole
+	// call for it, never the voices heard. Nil when it carries the channel's bitrate, with no call, and
+	// when the voice server writes nothing to measure it by.
 	Downlink *VoiceDownlink `json:"downlink"`
+	// Sending is what the voice server asks this account's voice to be sent at (M36a), while that is under
+	// the channel's bitrate, for the slowest downlink in the call. Nil otherwise.
+	Sending *VoiceSending `json:"sending"`
 	// Input is how the call's microphone is let through (M35), while there is a call; nil when there is
 	// none.
 	Input *VoiceInputStatus `json:"input"`
@@ -489,11 +498,16 @@ type VoiceDSP struct {
 	AutoGain         bool   `json:"auto_gain"`
 }
 
-// VoiceDownlink is the downlink capping the call (M36a): Streams people heard at once at most, and the loss
-// it measured, from 0 to 1.
+// VoiceDownlink is the downlink lowering the call (M36a): Bitrate, what it leaves each voice heard, in bits a
+// second, and the loss it measured, from 0 to 1.
 type VoiceDownlink struct {
-	Streams int     `json:"streams"`
+	Bitrate int     `json:"bitrate"`
 	Loss    float64 `json:"loss"`
+}
+
+// VoiceSending is the voice server lowering what this account sends (M36a): Bitrate, in bits a second.
+type VoiceSending struct {
+	Bitrate int `json:"bitrate"`
 }
 
 // The DSP's states, voiceipc's words, held equal by a test in daemon/internal/voiceworker.

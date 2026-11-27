@@ -330,35 +330,43 @@ func standin(mode string) int {
 				time.Sleep(200 * time.Millisecond)
 				send(voiceipc.OpDSP, voiceipc.DSP{State: voiceipc.DSPFailed, Reason: "r", AutoGain: true})
 			}
-			if mode == "downlink" || mode == "downlinklifts" { // the downlink capping the call once it is up (M36a)
+			if mode == "downlink" || mode == "downlinklifts" { // the downlink lowering the call once it is up (M36a)
 				// Its devices first, so that the join answers at once rather than after its wait for them.
 				send(voiceipc.OpDevices, dev(voiceipc.DeviceOpen, voiceipc.DeviceOpen, ""))
 				time.Sleep(100 * time.Millisecond)
-				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 3, Measurable: true})
-				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.09, QueueMs: 140,
+				send(voiceipc.OpDownlink, voiceipc.Downlink{Bitrate: 128_000, Measurable: true})
+				send(voiceipc.OpDownlink, voiceipc.Downlink{Bitrate: 40_000, Limited: true, Loss: 0.09, QueueMs: 140,
 					Measurable: true})
-				if mode == "downlinklifts" { // and lifting the cap a moment later
+				send(voiceipc.OpSending, voiceipc.Sending{Bitrate: 40_000, Lowered: true})
+				if mode == "downlinklifts" { // and lifting the limit a moment later
 					time.Sleep(time.Second)
-					send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 3, Loss: 0.01, Measurable: true})
+					send(voiceipc.OpDownlink, voiceipc.Downlink{Bitrate: 128_000, Loss: 0.01, Measurable: true})
+					send(voiceipc.OpSending, voiceipc.Sending{Bitrate: 128_000})
 				}
 			}
 			if mode == "downlinklost" {
-				// Its first call is capped by its downlink, then its connection is lost (M36a's /code-review):
+				// Its first call is lowered for its downlink, then its connection is lost (M36a's /code-review):
 				// the file named marks that one ran.
 				mark := os.Getenv(standinMarkVariable)
 				if _, err := os.Stat(mark); err != nil {
 					_ = os.WriteFile(mark, nil, 0o600)
 					send(voiceipc.OpDevices, dev(voiceipc.DeviceOpen, voiceipc.DeviceOpen, ""))
-					send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true, Loss: 0.09, Measurable: true})
+					send(voiceipc.OpDownlink, voiceipc.Downlink{Bitrate: 40_000, Limited: true, Loss: 0.09,
+						Measurable: true})
+					send(voiceipc.OpSending, voiceipc.Sending{Bitrate: 40_000, Lowered: true})
 					time.Sleep(500 * time.Millisecond)
 					send(voiceipc.OpState, voiceipc.State{State: voiceipc.StateEnded,
 						Reason: "the connection to the voice server failed", Lost: true})
 					return 0
 				}
 			}
-			if mode == "downlinkbadly" { // a cap that nothing measured
+			if mode == "downlinkbadly" { // a limit that nothing measured
 				time.Sleep(100 * time.Millisecond)
-				send(voiceipc.OpDownlink, voiceipc.Downlink{Streams: 2, Capped: true})
+				send(voiceipc.OpDownlink, voiceipc.Downlink{Bitrate: 40_000, Limited: true})
+			}
+			if mode == "sendingbadly" { // a voice lowered under the voice server's floor
+				time.Sleep(100 * time.Millisecond)
+				send(voiceipc.OpSending, voiceipc.Sending{Bitrate: 16_000, Lowered: true})
 			}
 			if mode == "dspfails" { // a processing that failed, which stays off for the rest of the call
 				send(voiceipc.OpDSP, voiceipc.DSP{State: voiceipc.DSPFailed, Reason: "the chain trapped"})

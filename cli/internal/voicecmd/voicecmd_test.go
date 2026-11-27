@@ -491,7 +491,7 @@ func TestAJoinSendsTheStreamsTheFileSays(t *testing.T) {
 func TestThePersonsCommandsRefuseWhatIsNotTheirs(t *testing.T) {
 	for _, args := range [][]string{
 		{"local-mute"}, {"local-mute", "bob"}, {"local-mute", "0"}, {"local-unmute", "000"}, {"local-unmute", "7", "8"}, {"mute", "7"},
-		{"streams"}, {"streams", "4"}, {"streams", "0"}, {"streams", "two"},
+		{"streams"}, {"streams", "20"}, {"streams", "0"}, {"streams", "two"}, {"streams", "07"}, {"streams", "+7"},
 		{"processing"}, {"processing", "--auto-gain", "maybe"},
 		{"mode"}, {"mode", "push_to_talk"}, {"mode", "voice", "now"}, {"mode", "push-to-talk", "--key", "a"},
 		{"mode", "push-to-talk", "--key", "ctrl+enter"},
@@ -516,15 +516,16 @@ func TestALocalMuteFilesNoReport(t *testing.T) {
 	}
 }
 
-// The status says who speaks, what the person set on themselves, whom they muted, how many they hear and how
-// many their connection carries (M36a), and what the processing is doing, each in words.
+// The status says who speaks, what the person set on themselves, whom they muted, how many they hear, what
+// their connection leaves each voice or what their voice is sent at (M36a), and what the processing is
+// doing, each in words.
 func TestTheStatusSaysTheCallsControl(t *testing.T) {
 	two := 2
 	d := &fakeDaemon{status: ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "42", Available: true,
 		Self: ipc.VoiceSelf{Mute: true}, LocalMutes: []string{"7", "8"}, MaxStreams: &two,
 		Speaking: []string{"9"}, Processing: &ipc.VoiceJoin{NoiseSuppression: true},
 		DSP:      &ipc.VoiceDSP{State: ipc.VoiceDSPRunning, NoiseSuppression: true},
-		Downlink: &ipc.VoiceDownlink{Streams: 1, Loss: 0.09}}}
+		Downlink: &ipc.VoiceDownlink{Bitrate: 40_400, Loss: 0.09}, Sending: &ipc.VoiceSending{Bitrate: 40_400}}}
 	r := norite(t, d, false, "status")
 	require.NoError(t, r.err)
 	assert.Equal(t, "In a voice call in channel 42.\n"+
@@ -533,12 +534,15 @@ func TestTheStatusSaysTheCallsControl(t *testing.T) {
 		"You muted yourself: nobody hears you.\n"+
 		"Muted for you alone: 7, 8.\n"+
 		"You hear at most 2 people at once.\n"+
-		"Limited to 1 stream by your connection.\n", r.out)
-	d.status.Downlink.Streams = 2
+		"Your connection is slow: the call reaches you at 40 kbps a voice.\n", r.out)
+	// Lowered for somebody else's connection, the person is told why their voice is.
+	d.status.Downlink, d.status.Sending.Bitrate = nil, 32_000
 	r = norite(t, d, false, "status")
 	require.NoError(t, r.err)
-	assert.Contains(t, r.out, "Limited to 2 streams by your connection.\n")
-	d.status.Downlink = nil
+	assert.Contains(t, r.out, "You hear at most 2 people at once.\n"+
+		"Your voice is sent at 32 kbps, for a slow connection in the call.\n")
+	assert.NotContains(t, r.out, "Your connection is slow")
+	d.status.Sending = nil
 
 	// A change asked for that has not taken yet says both, what runs and what was asked.
 	d.status.Processing = new(ipc.VoiceAllOn())

@@ -49,7 +49,12 @@ type conn struct {
 	mapVersion      uint64
 	speaking        []string
 	speakingVersion uint64
-	closed          bool
+	// budget and budgetLoss are what the connection's downlink carries, as its downlink message last said
+	// (M36a): 0 for no budget. want is what the room asks the connection to send, which flushSend sends.
+	budget     int
+	budgetLoss float64
+	want       voiceproto.Send
+	closed     bool
 	// cause is what closed the connection, when that is something Provision reports: an eviction, the SFU
 	// stopping, the provision timing out.
 	cause     error
@@ -75,6 +80,10 @@ type conn struct {
 	mapSent      uint64
 	mapSentOnce  bool
 	speakingSent uint64
+	// sent is the newest send message gone, once one has, and sentAt when.
+	sent     voiceproto.Send
+	sentOnce bool
+	sentAt   time.Time
 
 	// downlink counts the packets the SFU has sent the connection, over every slot, for the transport-wide
 	// number each carries (M36a, slot.write). Its slots are written from their senders' goroutines.
