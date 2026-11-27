@@ -199,6 +199,14 @@ These apply to every milestone, not just a final pass — treat a PR that violat
     carries a header — not SQL, not Markdown, not YAML; `LICENSE` covers the whole work.
     **`just spdx-check` enforces all of it and CI runs the same checks**, because the header pass was
     one-off and what decays a rule like this is the next file, not the ones it converted.
+25. **Everyone in a call who speaks is heard.** Nothing the client, the voice-worker or the SFU decides on
+    its own drops a voice: a slow link lowers the call's bitrate (M36a), never the voices heard, and a room
+    is never larger than what every listener has a slot for (`voiceproto.MaxRoom`). What makes somebody
+    unheard is a person's own choice (a local mute, `norite voice streams`) or moderation (a server deafen,
+    a lost `PermSpeakVoice`, a kick), never a link, a load or a bound the code reached. The author called it
+    an absolute rule of logic: a design that would make a listener hear fewer people for any other reason
+    is the author's decision to take, not an optimization. M36a's first design capped a listener's slots on
+    a slow downlink, passed its done-when, its manual pass and its review, and was replaced for this.
 
 ## Directory layout (see `docs/architecture.md` §1 for full detail)
 
@@ -581,15 +589,16 @@ agent never creates a `v*` tag or bumps a version.**
   lost, a change during a restarted daemon's wait unmuting the caller and not written, a rejoin outliving a
   sign-out, a status with no call keeping its processing, a worker the daemon killed started again, and a
   removal the state file refused left on disk.
-- **M36a — Voice downlink adaptation**: done. The SFU numbers what it sends each listener and stamps when,
-  so the worker measures its downlink on that hop alone, never from the jitter buffers, which add the
-  speaker's uplink. `internal/downlink` cuts a slot on a queue standing or on loss past 5% and tries it again
-  after 3 to 6 s, sent as the subscribe's `caps.audio` beside the person's `cap`, and `norite voice status`
-  says "Limited to 2 streams by your connection." Its manual pass, four accounts in one VM through TURN,
-  found the controller cutting on an open link after every silence past 32 s, abs-send-time's half-period,
-  fixed. Windows was not walked. Its `/code-review` found nine things, all fixed, chiefly a cap kept in the
-  status of a call lost, a send time overflowing after nearly ten hours, and a verdict made against a cap the
-  person had changed since.
+- **M36a — Voice downlink adaptation**: done. A slow downlink lowers the call's bitrate and never the voices
+  heard, the author's rule 25. A room holds 20 and a listener receives on 19, every decoder made at its
+  sender's first packet. The SFU numbers what it sends each listener and stamps when, so the worker measures
+  its downlink on that hop alone, never from the jitter buffers, which add the speaker's uplink;
+  `internal/downlink` finds a budget, which the listener sends the SFU, and the SFU asks every sender for the
+  least any listener's budget leaves a voice, never under 32 kbps, with FEC for the listeners' own loss.
+  `norite voice status` says "Your connection is slow: the call reaches you at 40 kbps a voice." Built first
+  as a cap on the listener's slots, whose manual pass found the controller cutting on an open link after
+  every silence past 32 s, abs-send-time's half-period, and whose `/code-review` found nine things, all
+  fixed; then replaced, the measurement kept. Windows was not walked.
 
 ## What keeps coming back
 
@@ -611,6 +620,10 @@ that milestone's roadmap entry, commits and ledger entries hold the detail.
 - **A plan lists every decision it makes, one by one, each with a recommendation and one or two real
   alternatives and what each costs** (M36a). A decision reported without its alternatives reads as already
   taken, and the author cannot choose.
+- **A mechanism that relieves a resource by taking something from a person is a product decision** (M36a).
+  The slot cap passed its model, its done-when, its manual pass and its review, and dropped the third voice
+  by design; that everyone in a call is heard was written nowhere until the author heard it. When a design
+  trades away what a person gets, say so in the plan as the author's decision, not as a mechanism.
 
 **Proving it**
 - **Prove a guard by removing it**: watch a named test fail, put it back, and check that the mutation landed.
@@ -2707,6 +2720,17 @@ And on rejoining a call, from M36:
 
 And on what a listener's downlink carries, from M36a:
 
+- **Everyone who speaks is heard (rule 25).** A room holds `voiceproto.MaxRoom` connections and a listener
+  receives on `ListenerSlots`, everybody else; the SFU's limits, the worker's offer, `voiceipc.MaxSlots`,
+  `ipc.MaxStreams` and the coordinator's count all read those two. Raising the room is a measurement of the
+  offer (`TestTheLargestOfferFitsTheBound`, `TestTheOfferFitsTheSFUsBound`, about 500 bytes a slot) and of the
+  decoders, never an edit. A slot's decoder is made at its first packet to decode and closed after
+  `idleDecoder` frames of silence, in the mix, as a Reset is. **Anything a slot costs whether or not it
+  carries anybody is multiplied by nineteen**: Pion's receiver reports, one a second per slot the answer
+  names, took a sixth of a 64 kbit/s uplink, so the worker registers sender reports alone
+  (`session.interceptors`); the SFU reads no receiver report. And the mix leaves a silent slot out
+  (`media.next` reports whether it has sound), since a frame of silence added and moved for each, in the
+  speakers' callback, broke a relayed call's tone under `-race`.
 - **The downlink is measured on its own hop, never from the jitter buffers.** A slot's rewritten sequence
   numbers add the speaker's uplink loss to the listener's downlink loss. The SFU numbers every packet it sends
   a connection, over all its slots, and stamps when it sent it (`slot.write`); a gap in that number is the
@@ -2714,20 +2738,28 @@ And on what a listener's downlink carries, from M36a:
   a receiver's link reads those, and a number is taken only by a packet written. **A send time is read
   nearest to where the arrivals put it**, never from the last one alone: abs-send-time wraps every 64 s and a
   silent room sends nothing, so a minute's quiet read as a 64 s queue (`TestASilenceIsNoQueue`).
-- **The controller is `voiceworker/internal/downlink`'s**, pure and on the caller's clock. It cuts on a queue
-  standing without draining or on loss past 5%, undoes a cut that changed nothing, and tries a slot again
-  after 3 to 6 s; it acts only while every slot the cap allows is filled. A change to its numbers is read
-  against `downlink_test.go`'s model over many seeds, and against the done-when: random loss near the cut
-  line is what it decides worst.
-- **What the downlink carries is the audio kind's cap, `caps.audio`, beside the person's `cap`**, and the
-  SFU fills the fewer. The person's cap is the controller's ceiling (`SetCeiling`), `max_streams` stays what
-  the person asked, and nothing of it is kept past the call.
-- **The worker says it as `DOWNLINK` (op 7) on a change**, and the daemon keeps `VoiceStatus.downlink` only
-  while it caps. The words are `ops.VoiceDownlink`'s.
+- **The controller is `voiceworker/internal/downlink`'s**, pure and on the caller's clock, and finds a budget
+  in bits a second of audio: cut to `cutTo` of what arrived over the last whole second on a queue standing
+  or loss past 5%, never under the floor for every slot heard, a cut that changed nothing undone, and a
+  climb after the hold held to `headroom` times what arrives over the senders' use. A change to its numbers
+  is read against `downlink_test.go`'s model over many seeds, whose senders follow the SFU's ceiling with
+  its lag and its spacing, and against the done-when: random loss near the cut line is what it decides
+  worst, and a climb from the floor what it does slowest.
+- **What the downlink carries goes to the SFU as `downlink` and comes back to every sender as `send`**: one
+  ceiling for the room, the least any listener's budget leaves each voice it heard speak in `voicesHold`,
+  never under `voiceproto.SendFloor`, and FEC for the most any listener's own link loses, within
+  `MaxRoomLoss`. Each side sends a cut at once and a raise `raiseEvery`/`sendEvery` after the last. The
+  sender's `media.adapt` takes the lower of M31's bitrate and the ceiling; M31's controller is not told.
+  Nothing sends `caps.audio`, which stays for M107. The person's `cap` is theirs, and nothing of the budget
+  is kept past the call.
+- **The worker says it as `DOWNLINK` (op 7) and `SENDING` (op 8) on a change**, and the daemon keeps
+  `VoiceStatus.downlink` and `sending` only while each lowers the call, cleared by `clearCall`. The words are
+  `ops.VoiceDownlink`'s and `ops.VoiceSending`'s.
 - **Testing:** the session's `shaper` shapes either direction (`up`, `down`), each a lane with its bucket,
-  its queue and a share dropped at random. `Options.fixedCap` is a call without the controller. The SFU's
-  `voicetest` client offers the two extensions with `Downlink`, and loses a share of its own sends with
-  `SendOptions.Lost`.
+  its queue and a share dropped at random. `Options.fixedDownlink` is a call without the controller. The
+  SFU's `voicetest` client offers the two extensions with `Downlink`, sends a `downlink` with
+  `SendMessage`, and loses a share of its own sends with `SendOptions.Lost`. `TestSixVoicesAreHeardAtOnce`
+  hears every tone in the mix by Goertzel's algorithm.
 
 And on the first run, from the `easier-setup` branch:
 
@@ -2839,7 +2871,7 @@ Where they exist, invoke with `/<name>`:
 - `/onboard` — **mandatory orientation for a fresh session**, and the one to run before any other. Its
   core is a rule pass that cannot be skipped on the grounds that this file is already in context: having a
   document loaded and having read it are different things, and the failure mode of the first is an agent
-  that violates a rule it could quote. It requires all 24 to be restated **in the agent's own words**
+  that violates a rule it could quote. It requires all 25 to be restated **in the agent's own words**
   before any work is proposed — paraphrase rather than quotation, because copying proves retrieval and
   paraphrasing proves reading, and because the result is visible to whoever is reading the output. It then
   has the session derive milestone state from `git` rather than from "Milestone status" above, which is
@@ -2858,7 +2890,7 @@ Where they exist, invoke with `/<name>`:
   hygiene, plugin sandbox boundaries, E2E exclusion, XSS/terminal-escape safety, secrets) — complements the
   generic `/security-review` skill.
 - `/security-sweep` — the third security mode, and the one whose durable half is committed. `/security-audit`
-  walks the 24 rules and cannot find what no rule covers; `/security-review` finds OWASP-class problems and
+  walks the 25 rules and cannot find what no rule covers; `/security-review` finds OWASP-class problems and
   **destroys everything it does not report** — a confidence floor of 8 plus category exclusions that forbid
   reporting unbounded growth and rate limiting, both of which are invariants here. The sweep is that
   discovery with no floor and no exclusions, where **verifying each candidate against the code replaces the
