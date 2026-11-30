@@ -107,7 +107,7 @@ func TestABreadcrumbTheDaemonDidNotWriteIsRefusedAndTheRestIsRead(t *testing.T) 
 		"negative attempts":       with("attempts", `-1`),
 		"deaf and not muted":      with("self", `{"mute":false,"deaf":true}`),
 		"a mute kept undeafened":  with("mute_before_deaf", `true`),
-		"too many streams":        with("max_streams", `4`),
+		"too many streams":        with("max_streams", `20`),
 		"negative streams":        with("max_streams", `-1`),
 		"no local mutes":          with("local_mutes", `null`),
 		"a mute not an id":        with("local_mutes", `["7","x"]`),

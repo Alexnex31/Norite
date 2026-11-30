@@ -63,10 +63,10 @@ type TrackBounds struct {
 func DefaultLimits() Limits {
 	return Limits{
 		Rooms:               1024,
-		ParticipantsPerRoom: 64,
+		ParticipantsPerRoom: voiceproto.MaxRoom,
 		ConnsPerUser:        2,
 		Tracks: map[string]TrackBounds{
-			voiceproto.KindAudio: {Send: 1, Slots: 16},
+			voiceproto.KindAudio: {Send: 1, Slots: voiceproto.ListenerSlots},
 			voiceproto.KindVideo: {Send: 0, Slots: 0},
 		},
 		MaxCandidates:    voiceproto.MaxCandidates,

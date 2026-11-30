@@ -186,6 +186,7 @@ func TestAProtocolViolationIsRefusedAndClosed(t *testing.T) {
 		"an unknown field":       {true, `{"op":"subscribe","pin":[],"drop":[],"mute":true}`, "subscribe is malformed"},
 		"an id that is not one":  {true, `{"op":"subscribe","pin":["x"],"drop":[]}`, "not one"},
 		"a negative cap":         {true, `{"op":"subscribe","pin":[],"drop":[],"cap":-1}`, "not negative"},
+		"a negative kind's cap":  {true, `{"op":"subscribe","pin":[],"drop":[],"caps":{"audio":-1}}`, "not negative"},
 		"too long a list": {true, `{"op":"subscribe","pin":[` +
 			strings.TrimSuffix(strings.Repeat(`"1",`, voiceproto.MaxSubscribeList+1), ",") + `],"drop":[]}`, "more than"},
 	}

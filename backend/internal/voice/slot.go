@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/Alexnex31/Norite/backend/voiceproto"
@@ -55,6 +56,10 @@ type slot struct {
 
 	hdr  rtp.Header
 	csrc [1]uint32
+	// The downlink's two extensions as this packet carries them (M36a), in buffers of the slot's own so a
+	// packet allocates nothing: the header holds them until WriteRTP returns, under mu.
+	wide     [2]byte
+	sendTime [3]byte
 }
 
 // assign puts src in the slot, or empties it for nil. A packet already past the sender check finishes
@@ -162,9 +167,34 @@ func (s *slot) write(src *source, p *rtp.Packet, level []byte, now time.Time) {
 	if level != nil && b.levelID != 0 {
 		_ = s.hdr.SetExtension(b.levelID, level)
 	}
+	// What the listener measures its downlink by (M36a): a transport-wide number counted over every packet
+	// the SFU sends this connection, whichever slot, and when it was sent. A packet a speaker's uplink lost
+	// never reaches here, so it takes no number, and a gap in them is this hop's alone, where the sequence
+	// numbers rewritten above add both hops' losses together. Taken last, past every check that drops a
+	// packet, so that a packet dropped here takes none. A write that then fails has spent its number, which
+	// the listener reads as its downlink's loss: it cannot be taken after, since it is in the header written.
+	// Slots are written from their senders' goroutines, so two numbers can reach the listener swapped, which
+	// it allows for.
+	if b.wideID != 0 {
+		n := uint16(s.conn.downlink.Add(1) - 1) //nolint:gosec // the extension's 16 bits wrap, as they are meant to
+		s.wide = [2]byte{byte(n >> 8), byte(n)}
+		_ = s.hdr.SetExtension(b.wideID, s.wide[:])
+	}
+	if b.sendTimeID != 0 {
+		t := sendTime(now)
+		s.sendTime = [3]byte{byte(t >> 16), byte(t >> 8), byte(t)}
+		_ = s.hdr.SetExtension(b.sendTimeID, s.sendTime[:])
+	}
 	if _, err := b.ws.WriteRTP(&s.hdr, p.Payload); err != nil {
 		s.conn.log.Debug().Err(err).Msg("writing to a slot")
 	}
+}
+
+// sendTime is abs-send-time's 24 bits for t: seconds in 6.18 fixed point, wrapping every 64 s. A listener
+// reads only the difference between two, so the clocks at either end need not agree.
+func sendTime(t time.Time) uint32 {
+	ns := uint64(t.UnixNano()) //nolint:gosec // after 1970; the format wraps, and the mask keeps 24 bits
+	return uint32((ns/1e9)<<18|(ns%1e9)<<18/1e9) & 0xffffff
 }
 
 // maxGap is the most time a switch's timestamp advance stands for.
@@ -192,6 +222,8 @@ type binding struct {
 	clockRate   uint32
 	codec       string
 	levelID     uint8
+	// wideID and sendTimeID are the downlink's extensions (M36a), zero when the peer did not negotiate them.
+	wideID, sendTimeID uint8
 }
 
 func newSlotTrack(kind string, index int, codecCap webrtc.RTPCodecCapability) *slotTrack {
@@ -214,10 +246,15 @@ func (t *slotTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameter
 		if !strings.EqualFold(codec.MimeType, t.codecCap.MimeType) {
 			continue
 		}
-		var levelID uint8
+		var levelID, wideID, sendTimeID uint8
 		for _, e := range ctx.HeaderExtensions() {
-			if e.URI == voiceproto.AudioLevelURI {
+			switch e.URI {
+			case voiceproto.AudioLevelURI:
 				levelID = uint8(e.ID)
+			case sdp.TransportCCURI:
+				wideID = uint8(e.ID)
+			case sdp.ABSSendTimeURI:
+				sendTimeID = uint8(e.ID)
 			}
 		}
 		t.mu.Lock()
@@ -228,6 +265,8 @@ func (t *slotTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameter
 			clockRate:   codec.ClockRate,
 			codec:       strings.ToLower(codec.MimeType),
 			levelID:     levelID,
+			wideID:      wideID,
+			sendTimeID:  sendTimeID,
 		}
 		t.mu.Unlock()
 		return codec, nil

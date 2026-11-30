@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Ops name each message. Hello and Subscribe go from the client; the rest from the SFU.
+// Ops name each message. Hello, Subscribe and Downlink go from the client; the rest from the SFU.
 const (
 	OpHello     = "hello"
 	OpReady     = "ready"
@@ -20,6 +20,8 @@ const (
 	OpSpeaking  = "speaking"
 	OpSubscribe = "subscribe"
 	OpRefused   = "refused"
+	OpDownlink  = "downlink"
+	OpSend      = "send"
 )
 
 // MaxVersion is the longest version a hello may name, as the contract says.
@@ -73,13 +75,48 @@ type Speaking struct {
 }
 
 // Subscribe replaces the connection's subscription whole. Pin is served first, in order; Drop is never
-// served; Cap, when set, is fewer slots than the connection has. The server's own exclusion is applied
-// before any of it, and a pin cannot override it.
+// served; Cap, when set, is fewer slots than the connection has, of every kind together, and Caps fewer of
+// one kind (M36a). The server's own exclusion is applied before any of it, and a pin cannot override it.
 type Subscribe struct {
 	Op   string   `json:"op"`
 	Pin  []string `json:"pin"`
 	Drop []string `json:"drop"`
 	Cap  *int     `json:"cap,omitempty"`
+	Caps *Caps    `json:"caps,omitempty"`
+}
+
+// Caps bounds the slots of each kind a subscription fills, a kind it leaves out by Cap alone (M36a). No
+// client sends it since M36a's revision, which lowers the room's bitrate for a slow downlink rather than
+// the voices a listener hears (Downlink): it stays for M107, whose video has a kind to cap that audio no
+// longer does, and the SFU still fills the fewer.
+type Caps struct {
+	Audio *int `json:"audio,omitempty"`
+	Video *int `json:"video,omitempty"`
+}
+
+// Downlink is what a listener's downlink carries (M36a): Budget, the audio it was found to carry in bits a
+// second of payload, or 0 for no budget, and Loss, the share of its packets its link loses of its own,
+// which a lower bitrate does not help and FEC does. Sent when either changes, at most once a second.
+type Downlink struct {
+	Op     string  `json:"op"`
+	Budget int     `json:"budget"`
+	Loss   float64 `json:"loss"`
+}
+
+// MaxBudget bounds a Downlink's budget: every slot at the most a track may send.
+const MaxBudget = ListenerSlots * 256_000
+
+// MaxSendBitrate bounds a Send's ceiling: the most a channel's bitrate may be (M33), so a ceiling past it
+// asks nothing a sender does not already do.
+const MaxSendBitrate = 224_000
+
+// Send is what the SFU asks a sender for (M36a): MaxBitrate, the most it sends at, or 0 for the channel's
+// own, and FECLoss, the loss to size its FEC for, the most any listener's own link loses. Both are the
+// room's, from every listener's Downlink, within SendFloor and MaxRoomLoss.
+type Send struct {
+	Op         string  `json:"op"`
+	MaxBitrate int     `json:"max_bitrate"`
+	FECLoss    float64 `json:"fec_loss"`
 }
 
 // Refused is the SFU's last message before it closes the connection, saying why.

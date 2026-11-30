@@ -30,6 +30,7 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/report"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 	"github.com/pion/sdp/v3"
@@ -44,9 +45,9 @@ import (
 	"github.com/Alexnex31/Norite/voiceworker/internal/opus"
 )
 
-// Slots is how many audio slots the worker receives on. M26's SFU admits up to 16; three speakers at
-// once is a conversation, and M34's subscription is where a client asks for more or fewer.
-const Slots = 3
+// Slots is how many audio slots the worker receives on: everybody else in a full room, so that everyone
+// who speaks is heard (M36a). M34's subscription is where the person asks for fewer.
+const Slots = voiceproto.ListenerSlots
 
 // Options configures a session.
 type Options struct {
@@ -82,6 +83,9 @@ type Options struct {
 	// subscribe is what a test's harness subscribes to as soon as the answer is applied, before the SFU says
 	// ready, as the daemon does with the local mutes it keeps from call to call.
 	subscribe *voiceipc.Subscribe
+	// fixedDownlink tells the SFU nothing of what the downlink carries: a test's call without M36a's
+	// controller, as fixedBitrate is one without M31's.
+	fixedDownlink bool
 }
 
 // Session is one call's connection.
@@ -176,8 +180,10 @@ func New(join voiceipc.Join, opts Options) (*Session, error) {
 	}
 	// The transport-wide sequence number, which the SFU's feedback reports each packet's arrival by (M31).
 	// The sender writes it itself, as it writes the audio level, and notes when each packet left: there is
-	// one stream, so the number is the stream's own count.
-	for _, uri := range []string{voiceproto.AudioLevelURI, sdp.TransportCCURI} {
+	// one stream, so the number is the stream's own count. The SFU writes its own, and abs-send-time, on what
+	// it sends the slots, which the downlink is measured by (M36a): the same id in both directions, each
+	// hop's own count.
+	for _, uri := range []string{voiceproto.AudioLevelURI, sdp.TransportCCURI, sdp.ABSSendTimeURI} {
 		if err := engine.RegisterHeaderExtension(
 			webrtc.RTPHeaderExtensionCapability{URI: uri}, webrtc.RTPCodecTypeAudio,
 		); err != nil {
@@ -225,6 +231,7 @@ func New(join voiceipc.Join, opts Options) (*Session, error) {
 		codecDone: make(chan struct{}), dspDone: make(chan struct{}),
 		bitrate: opus.DefaultEncoderOptions().Bitrate,
 		cc:      newController(time.Now(), opus.DefaultEncoderOptions().Bitrate)}
+	s.ctl.fixed = opts.fixedDownlink
 	s.Input(join.Input)
 	if opts.Device != nil {
 		s.devs = newDevices(func(why string, by voiceipc.Devices) { s.endFor(why, &by) })
@@ -267,14 +274,20 @@ func New(join voiceipc.Join, opts Options) (*Session, error) {
 	return s, nil
 }
 
-// interceptors is the call's interceptor chain: rtcpGuard, then Pion's RTCP reports. The guard is first,
+// interceptors is the call's interceptor chain: rtcpGuard, then Pion's sender reports. The guard is first,
 // so the innermost reader, and reads what the SFU sends before anything above it parses it.
+//
+// No receiver reports (M36a): the SFU terminates RTCP per hop and reads none (M26), and Pion sends one a
+// second for every slot the answer names, packets or not. Nineteen slots made them a sixth of a 64 kbit/s
+// uplink, and M31's shaped-link test held its caller at 17 kbps where three slots left it 31.
 func interceptors() (*interceptor.Registry, error) {
 	reg := &interceptor.Registry{}
 	reg.Add(rtcpGuard{})
-	if err := webrtc.ConfigureRTCPReports(reg); err != nil {
+	sender, err := report.NewSenderInterceptor()
+	if err != nil {
 		return nil, err
 	}
+	reg.Add(sender)
 	return reg, nil
 }
 
@@ -544,12 +557,16 @@ func (s *Session) message(b []byte) {
 			close(s.ready)
 			if s.opts.Device != nil {
 				go s.runMedia()
+				// Without a device the slots are drained and nothing is measured (trackArrived).
+				go s.ctl.watch()
 			}
 		})
 	case voiceproto.OpSlots:
 		s.ctl.onSlots(b)
 	case voiceproto.OpSpeaking:
 		s.ctl.onSpeaking(b)
+	case voiceproto.OpSend:
+		s.ctl.onSend(b)
 	case voiceproto.OpRefused:
 		// The SFU's last word. Once the call is up it is why the instance ended the call, a kick or a lost
 		// right (M33), which is said as it is; before, it is why the call was refused.
@@ -573,6 +590,7 @@ func (s *Session) message(b []byte) {
 func (s *Session) Accept(a voiceipc.Answer) error {
 	s.bitrate = voiceipc.ClampBitrate(a.Bitrate, opus.DefaultEncoderOptions().Bitrate)
 	s.cc = newController(time.Now(), s.bitrate)
+	s.ctl.setBitrate(s.bitrate)
 	s.Rights(a.Rights)
 	cfg := s.pc.GetConfiguration()
 	cfg.ICEServers = make([]webrtc.ICEServer, 0, len(a.ICEServers))
@@ -612,6 +630,24 @@ func (s *Session) DSP() <-chan voiceipc.DSP {
 		return nil
 	}
 	return s.ctl.dspOut
+}
+
+// Downlink delivers what the downlink carries each time that changes, the newest only (M36a). A session with
+// no device measures nothing and says nothing.
+func (s *Session) Downlink() <-chan voiceipc.Downlink {
+	if s.opts.Device == nil {
+		return nil
+	}
+	return s.ctl.downOut
+}
+
+// Sending delivers what the voice server asks this call to send at each time that changes, the newest only
+// (M36a). A session with no device sends nothing and says nothing.
+func (s *Session) Sending() <-chan voiceipc.Sending {
+	if s.opts.Device == nil {
+		return nil
+	}
+	return s.ctl.sendingOut
 }
 
 // Subscribe is whom the person does not want to hear, and how many people at once (M34).

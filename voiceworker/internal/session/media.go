@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/Alexnex31/Norite/daemon/voiceipc"
 	"github.com/Alexnex31/Norite/voiceworker/internal/audio"
+	"github.com/Alexnex31/Norite/voiceworker/internal/congestion"
 	"github.com/Alexnex31/Norite/voiceworker/internal/dsp"
 	"github.com/Alexnex31/Norite/voiceworker/internal/jitter"
 	"github.com/Alexnex31/Norite/voiceworker/internal/opus"
@@ -26,7 +28,8 @@ import (
 // The call's audio, from the moment the SFU says ready (M29):
 //
 //	microphone → AEC → RNNoise → AGC → encode → RTP with the audio level → the track
-//	each slot → jitter buffer → its decoder, reset when the slot changes sender → mix → speakers
+//	each slot → jitter buffer → its decoder, reset when the slot changes sender, made at its first packet
+//	and closed after ten seconds of silence → mix → speakers
 //	                                                                                 ↳ the AEC's reference
 //
 // The device's clock drives both directions (internal/audio), so the speakers' requests are what pace
@@ -56,6 +59,9 @@ const (
 	// bounded by the format, so only a bug reaches it, and a call into WebAssembly cannot be interrupted
 	// (ADR 0036): ending the call ends the worker, which is what frees the core.
 	stuckDecode = time.Second
+	// idleDecoder is how many frames of silence close a slot's decoder: ten seconds, a starting point
+	// (M36a's D8), so its 1 MiB follows who speaks and not the room, and a pause for breath keeps it.
+	idleDecoder = 500
 	// captureQueue is how far behind the microphone the encoder may fall: a frame with this many others
 	// waiting behind it is processed and not encoded, which bounds what is sent to 80 ms behind once the
 	// queue drains. M29 dropped the oldest frame from the queue instead, which the DSP cannot afford
@@ -164,8 +170,14 @@ type media struct {
 
 type slot struct {
 	buf *jitter.Buffer
-	dec opus.Decoder
-	pcm []int16 // decoded and not yet played; at most one packet's worth past a frame
+	// dec is the slot's decoder while somebody speaks into it, made by receive at the slot's first packet
+	// and closed by the mix after idleDecoder frames of silence (M36a): a slot is one per other person in a
+	// full room, nineteen, and an instance holds 1 MiB. decMu guards the field and nothing longer; only the
+	// mix decodes, under mu. idle counts the silent frames, the mix's.
+	decMu sync.Mutex
+	dec   opus.Decoder
+	idle  int
+	pcm   []int16 // decoded and not yet played; at most one packet's worth past a frame
 	// from is whose samples pcm holds, and fromOK whether anybody's: every one of them is one sender's,
 	// since a change of sender empties it.
 	from   uint32
@@ -212,12 +224,7 @@ func (s *Session) startMedia(ctx context.Context) error {
 		return err
 	}
 	for range s.slotCount() {
-		d, err := codec.NewDecoder(ctx)
-		if err != nil {
-			m.close()
-			return err
-		}
-		m.slots = append(m.slots, &slot{buf: jitter.New(), dec: d,
+		m.slots = append(m.slots, &slot{buf: jitter.New(),
 			pcm: make([]int16, 0, opus.MaxDecodeSamples+audio.FrameSamples), tmp: make([]int16, opus.MaxDecodeSamples)})
 	}
 	m.sent.Add(2)
@@ -300,6 +307,7 @@ func (m *media) attach(tr remote) {
 	// Not under mu, which a stuck decode holds: a track arriving then would wait for ever, unread.
 	m.attachMu.Lock()
 	var sl *slot
+	index := m.attached
 	if m.attached < len(m.slots) {
 		sl = m.slots[m.attached]
 		m.attached++
@@ -309,8 +317,14 @@ func (m *media) attach(tr remote) {
 		drain(tr.tr)
 		return
 	}
-	m.receive(tr.tr, audioLevelID(tr.rcv.GetParameters().HeaderExtensions), sl)
+	exts := tr.rcv.GetParameters().HeaderExtensions
+	m.receive(tr.tr, receivedIDs{level: audioLevelID(exts), wide: extensionID(exts, sdp.TransportCCURI),
+		sendTime: extensionID(exts, sdp.ABSSendTimeURI)}, index, sl)
 }
+
+// receivedIDs are the extensions a slot's packets carry, each zero when the answer left it out: the audio
+// level, and the downlink's transport-wide number and send time (M36a).
+type receivedIDs struct{ level, wide, sendTime uint8 }
 
 // leadFrame is a frame the gate kept back, processed, with its place and whether it held a voice.
 type leadFrame struct {
@@ -492,11 +506,21 @@ func (m *media) emit(pcm []int16, n uint64, voice bool) bool {
 
 // adapt sets the encoder to the bitrate and the loss the controller asks for, when either has changed.
 // Each is a call into the codec's instance, so the watchdog bounds it as it bounds an encode.
+//
+// Since M36a the room has its say too: the SFU's ceiling, for the slowest listener's downlink, and the
+// loss their own links lose, which the FEC is sized for when it is more than this uplink's. M31's
+// controller is left as it is, and never sees the ceiling: it climbs as the uplink allows, and what is sent
+// is the lower of the two.
 func (m *media) adapt() error {
 	if m.s.opts.fixedBitrate {
 		return nil
 	}
 	b, l := m.s.cc.Target()
+	ceiling, room := m.s.ctl.sendLimits()
+	if ceiling > 0 {
+		b = min(b, ceiling)
+	}
+	l = min(max(l, room), congestion.MaxLossPercent)
 	if b != m.bitrate {
 		if err := m.clocked(&m.encoding, func() error { return m.enc.SetBitrate(b) }); err != nil {
 			return err
@@ -688,9 +712,9 @@ func Level(pcm []int16) uint8 {
 	return uint8(min(127, max(0, math.Round(db))))
 }
 
-// receive reads one slot's packets into its jitter buffer until the track ends. level is the audio
-// level's extension id, so the slot can count the packets that carry one.
-func (m *media) receive(tr *webrtc.TrackRemote, level uint8, sl *slot) {
+// receive reads slot index's packets into its jitter buffer until the track ends, counting the packets that
+// carry an audio level, and hands what the SFU wrote for the downlink to its controller (M36a).
+func (m *media) receive(tr *webrtc.TrackRemote, ids receivedIDs, index int, sl *slot) {
 	buf := make([]byte, 1500)
 	var p rtp.Packet
 	for {
@@ -702,16 +726,40 @@ func (m *media) receive(tr *webrtc.TrackRemote, level uint8, sl *slot) {
 			// The SFU writes every packet's sender as its CSRC; one without is not the SFU's.
 			continue
 		}
+		now := time.Now()
 		var lvl rtp.AudioLevelExtension
-		if level != 0 && lvl.Unmarshal(p.GetExtension(level)) == nil {
+		if ids.level != 0 && lvl.Unmarshal(p.GetExtension(ids.level)) == nil {
 			sl.levels.Add(1)
 			sl.loudness.Add(int64(lvl.Level))
 			if lvl.Voice {
 				sl.voiced.Add(1)
 			}
 		}
-		sl.buf.Push(p.CSRC[0], p.SequenceNumber, p.Timestamp, p.Payload, time.Now())
+		if c := m.s.ctl; c != nil {
+			wide, hasWide := extension(&p, ids.wide, 2)
+			sent, hasSent := extension(&p, ids.sendTime, 3)
+			c.down.Load().Packet(index, len(p.Payload), p.SequenceNumber, uint16(wide), hasWide, sent, hasSent, //nolint:gosec // two bytes
+				now)
+		}
+		m.ensureDecoder(sl)
+		sl.buf.Push(p.CSRC[0], p.SequenceNumber, p.Timestamp, p.Payload, now)
 	}
+}
+
+// extension reads the big-endian value of extension id from p, when it is there and size bytes long.
+func extension(p *rtp.Packet, id uint8, size int) (uint32, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	b := p.GetExtension(id)
+	if len(b) != size {
+		return 0, false
+	}
+	var v uint32
+	for _, x := range b {
+		v = v<<8 | uint32(x)
+	}
+	return v, true
 }
 
 // fill is the speakers asking for the next frame: each slot's, mixed.
@@ -725,7 +773,12 @@ func (m *media) fill(out []int16) {
 	}
 	clear(m.mix[:])
 	for _, sl := range m.slots {
-		m.next(sl)
+		// A slot nobody speaks into adds nothing, and costs nothing past asking its buffer: a worker has
+		// nineteen, and adding and moving a frame of silence for each, in the speakers' callback, played a
+		// lossy relayed call's tone back broken under -race where three slots never did (M36a).
+		if !m.next(sl) {
+			continue
+		}
 		// Somebody the person muted for themselves (M34) is not played: the SFU stops forwarding them within
 		// a tick of the subscribe, and what is already on its way, buffered or decoded, is decoded all the
 		// same, so the slot keeps up with whoever fills it next. Judged by whose samples these are, never by
@@ -788,7 +841,7 @@ func (r *refRing) get(n uint64, out []int16) bool {
 }
 
 // next decodes until the slot holds a frame.
-func (m *media) next(sl *slot) {
+func (m *media) next(sl *slot) (sound bool) {
 	// What the previous sender's last packet decoded to and has not played yet is theirs, not the new
 	// sender's: a 120 ms packet leaves 100 ms behind. It is dropped when a change is pending, and again on
 	// the step that carries the reset, which the jitter buffer sets under the same lock as the change: a
@@ -800,31 +853,54 @@ func (m *media) next(sl *slot) {
 		st := sl.buf.Next()
 		sl.from, sl.fromOK = st.Sender, st.HasSender
 		ctx := context.Background()
+		dec := sl.decoder()
 		if st.Reset {
 			sl.pcm = sl.pcm[:0]
 			sl.resets++
-			_ = m.timed(func() error { return sl.dec.Reset(ctx) })
+			if dec != nil {
+				_ = m.timed(func() error { return dec.Reset(ctx) })
+			}
 		}
 		var n int
 		var err error
-		switch st.Kind {
-		case jitter.Silence:
-			sl.pcm = append(sl.pcm, silence[:]...)
+		if st.Kind == jitter.Silence {
 			sl.buf.Done(0)
+			if sl.idle++; sl.idle >= idleDecoder && dec != nil {
+				// Under mu, so no decode has it; a packet receive takes in meanwhile finds none, and makes
+				// another.
+				sl.setDecoder(nil)
+				_ = dec.Close()
+			}
+			if len(sl.pcm) == 0 {
+				return false // a frame of silence, which the mix leaves out
+			}
+			sl.pcm = append(sl.pcm, silence[:]...)
 			continue
-		case jitter.Play:
-			err = m.timed(func() (e error) { n, e = sl.dec.Decode(ctx, st.Payload, sl.tmp); return })
-		case jitter.Recover:
-			err = m.timed(func() (e error) { n, e = sl.dec.Recover(ctx, st.Payload, sl.tmp); return })
-		case jitter.Conceal:
-			err = m.timed(func() (e error) { n, e = sl.dec.Conceal(ctx, sl.tmp); return })
+		}
+		sl.idle = 0
+		// receive made it before the packet: here only when the mix closed it as that packet arrived, and
+		// then made here, as a Reset makes an instance at each new sender. One that cannot be made costs this
+		// packet, as a decode that failed does.
+		if dec == nil {
+			if err = m.timed(func() (e error) { dec, e = m.codec.NewDecoder(ctx); return }); err == nil {
+				sl.setDecoder(dec)
+			}
+		}
+		switch {
+		case err != nil:
+		case st.Kind == jitter.Play:
+			err = m.timed(func() (e error) { n, e = dec.Decode(ctx, st.Payload, sl.tmp); return })
+		case st.Kind == jitter.Recover:
+			err = m.timed(func() (e error) { n, e = dec.Recover(ctx, st.Payload, sl.tmp); return })
+		case st.Kind == jitter.Conceal:
+			err = m.timed(func() (e error) { n, e = dec.Conceal(ctx, sl.tmp); return })
 		}
 		if err != nil || n <= 0 {
 			// A packet that does not decode costs that packet: it is concealed, and a decoder that trapped
 			// was replaced already (internal/opus).
 			sl.errs++
-			if errors.Is(err, opus.ErrReplaced) ||
-				m.timed(func() (e error) { n, e = sl.dec.Conceal(ctx, sl.tmp); return }) != nil || n <= 0 {
+			if errors.Is(err, opus.ErrReplaced) || dec == nil ||
+				m.timed(func() (e error) { n, e = dec.Conceal(ctx, sl.tmp); return }) != nil || n <= 0 {
 				n = audio.FrameSamples
 				clear(sl.tmp[:n])
 			}
@@ -832,6 +908,42 @@ func (m *media) next(sl *slot) {
 		sl.pcm = append(sl.pcm, sl.tmp[:n]...)
 		sl.buf.Done(n)
 	}
+	return true
+}
+
+// decoder is the slot's decoder, nil while nobody speaks into it.
+func (sl *slot) decoder() opus.Decoder {
+	sl.decMu.Lock()
+	defer sl.decMu.Unlock()
+	return sl.dec
+}
+
+func (sl *slot) setDecoder(d opus.Decoder) {
+	sl.decMu.Lock()
+	defer sl.decMu.Unlock()
+	sl.dec = d
+}
+
+// ensureDecoder makes the slot's decoder for a packet about to be buffered, on receive's goroutine and never
+// in the mix: an instance takes about 2 ms, much more under -race, and the speakers' callback has a frame
+// for every slot. It is bounded by its context, since the watchdog watches the mix's calls alone.
+func (m *media) ensureDecoder(sl *slot) {
+	if sl.decoder() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stuckDecode)
+	defer cancel()
+	d, err := m.codec.NewDecoder(ctx)
+	if err != nil {
+		return // the mix makes one, or conceals the packet
+	}
+	sl.decMu.Lock()
+	defer sl.decMu.Unlock()
+	if sl.dec != nil {
+		_ = d.Close()
+		return
+	}
+	sl.dec = d
 }
 
 // timed runs one call into a decoder under the watchdog's eye.

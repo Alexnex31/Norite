@@ -40,7 +40,8 @@ import (
 
 // The ops. A worker sends HELLO first and once, then OFFER once it has a JOIN, then STATE as its call
 // changes, and from its first STATE, DEVICES as its microphone and speakers change (M32), DSP as its audio
-// processing changes and, once ready, SPEAKING as who speaks changes (M34). The daemon sends JOIN once,
+// processing changes and, once ready, SPEAKING as who speaks changes (M34), and DOWNLINK and SENDING as what
+// its downlink carries and what the voice server asks it to send change (M36a). The daemon sends JOIN once,
 // ANSWER once, RIGHTS whenever what the account may do in the call changes after the answer (M33),
 // SUBSCRIBE and PROCESSING whenever the person changes whom they hear or how their microphone is processed
 // (M34), INPUT whenever the input mode or the push-to-talk key changes (M35), and LEAVE when the call
@@ -52,6 +53,8 @@ const (
 	OpDevices  gatewayproto.Opcode = 4
 	OpSpeaking gatewayproto.Opcode = 5
 	OpDSP      gatewayproto.Opcode = 6
+	OpDownlink gatewayproto.Opcode = 7
+	OpSending  gatewayproto.Opcode = 8
 
 	OpJoin       gatewayproto.Opcode = 10
 	OpAnswer     gatewayproto.Opcode = 11
@@ -91,7 +94,7 @@ const (
 	MaxSpeaking = voiceproto.MaxSubscribeList
 	MaxDrop     = voiceproto.MaxSubscribeList
 	// MaxSlots is the most slots a SUBSCRIBE's cap may name: the slots the worker receives on.
-	MaxSlots = 3
+	MaxSlots = voiceproto.ListenerSlots
 )
 
 // Hello is the worker's first frame: which version it is. The daemon checks it by the attach socket's rule
@@ -213,6 +216,58 @@ type DSP struct {
 	EchoCancellation bool   `json:"echo_cancellation"`
 	NoiseSuppression bool   `json:"noise_suppression"`
 	AutoGain         bool   `json:"auto_gain"`
+}
+
+// Downlink is what the listener's downlink carries (M36a). Bitrate is what it leaves each voice heard,
+// and Limited whether that is under the channel's bitrate: the downlink lowers the whole call, never the
+// voices heard. Loss and QueueMs are what it measured: the loss over its window, and the queue standing
+// on it. Measurable is false when the voice server writes nothing to measure by, and then nothing adapts.
+type Downlink struct {
+	Bitrate    int     `json:"bitrate"`
+	Limited    bool    `json:"limited"`
+	Loss       float64 `json:"loss"`
+	QueueMs    int     `json:"queue_ms"`
+	Measurable bool    `json:"measurable"`
+}
+
+// MaxQueueMs bounds the queue a DOWNLINK reports.
+const MaxQueueMs = 10_000
+
+// Check refuses a bitrate outside MinBitrate to MaxBitrate, a loss outside 0 to 1, a queue outside 0 to
+// MaxQueueMs, or a limit that nothing measured or that is under the voice server's floor.
+func (d Downlink) Check() error {
+	if d.Bitrate < MinBitrate || d.Bitrate > MaxBitrate {
+		return fmt.Errorf("a bitrate of %d", d.Bitrate)
+	}
+	if !(d.Loss >= 0 && d.Loss <= 1) { // NaN included
+		return fmt.Errorf("a loss of %v", d.Loss)
+	}
+	if d.QueueMs < 0 || d.QueueMs > MaxQueueMs {
+		return fmt.Errorf("a queue of %d ms", d.QueueMs)
+	}
+	if d.Limited && (!d.Measurable || d.Bitrate < voiceproto.SendFloor) {
+		return errors.New("a limit the downlink did not measure, or one under the floor")
+	}
+	return nil
+}
+
+// Sending is what the voice server asks the worker to send at (M36a): Bitrate, the most it sends at, and
+// Lowered whether that is under the channel's bitrate, for the slowest downlink in the call. The worker's
+// own uplink can lower it further (M31), which this does not say.
+type Sending struct {
+	Bitrate int  `json:"bitrate"`
+	Lowered bool `json:"lowered"`
+}
+
+// Check refuses a bitrate outside MinBitrate to MaxBitrate, or one lowered under the voice server's floor.
+func (s Sending) Check() error {
+	if s.Bitrate < MinBitrate || s.Bitrate > MaxBitrate {
+		return fmt.Errorf("a bitrate of %d", s.Bitrate)
+	}
+	if s.Lowered && s.Bitrate < voiceproto.SendFloor {
+		return fmt.Errorf("lowered to %d, under the floor", s.Bitrate)
+	}
+	return nil
 }
 
 // The states the DSP is reported in.

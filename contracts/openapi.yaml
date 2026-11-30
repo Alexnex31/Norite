@@ -5732,7 +5732,11 @@ components:
         user_limit:
           type: integer
           minimum: 0
-          maximum: 99
+          maximum: 20
+          description: >
+            The most accounts in the channel's call at once, 0 or absent for no limit of the channel's own.
+            A call holds at most 20 connections whatever this says, so that everyone in it can hear everyone
+            who speaks (M36a); a channel stored past 20 before M36a counts as 20.
 
     UpdateChannelRequest:
       type: object
@@ -5765,7 +5769,11 @@ components:
         user_limit:
           type: integer
           minimum: 0
-          maximum: 99
+          maximum: 20
+          description: >
+            The most accounts in the channel's call at once, 0 or absent for no limit of the channel's own.
+            A call holds at most 20 connections whatever this says, so that everyone in it can hear everyone
+            who speaks (M36a); a channel stored past 20 before M36a counts as 20.
 
     ReorderRolesRequest:
       type: object

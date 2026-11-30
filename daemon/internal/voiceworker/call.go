@@ -730,11 +730,9 @@ func (v *Voice) join(ctx context.Context, channel string, req ipc.VoiceJoinReque
 	}
 	v.current = c
 	asked := processing
-	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceJoining, channel, "", &asked
-	v.status.EndedInCall = false
-	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP = nil, nil
-	v.status.Input = &ipc.VoiceInputStatus{Mode: req.Mode, Key: req.Key}
+	v.status.State, v.status.Channel, v.status.Reason, v.status.EndedInCall = ipc.VoiceJoining, channel, "", false
+	clearCall(&v.status)
+	v.status.Processing, v.status.Input = &asked, &ipc.VoiceInputStatus{Mode: req.Mode, Key: req.Key}
 	if rj == nil {
 		v.status.Rejoin = nil
 	}
@@ -1115,8 +1113,9 @@ func (v *Voice) rights(c *call, r voiceipc.Rights) {
 	v.publish()
 }
 
-// control keeps what the worker says of who speaks and of its processing (M34), if c is still the call.
-// Who speaks is ids the worker checked; the processing's reason is its words, cleaned and cut.
+// control keeps what the worker says of who speaks and of its processing (M34), and of its downlink (M36a),
+// if c is still the call. Who speaks is ids the worker checked; the processing's reason is its words,
+// cleaned and cut; the downlink is numbers the worker checked, kept only while it caps.
 func (v *Voice) control(c *call, ev Event) {
 	v.mu.Lock()
 	if v.current != c {
@@ -1132,6 +1131,16 @@ func (v *Voice) control(c *call, ev Event) {
 			AutoGain: ev.DSP.AutoGain}
 		close(c.dspChanged)
 		c.dspChanged = make(chan struct{})
+	case ev.Downlink != nil:
+		v.status.Downlink = nil
+		if d := ev.Downlink; d.Limited {
+			v.status.Downlink = &ipc.VoiceDownlink{Bitrate: d.Bitrate, Loss: d.Loss}
+		}
+	case ev.Sending != nil:
+		v.status.Sending = nil
+		if s := ev.Sending; s.Lowered {
+			v.status.Sending = &ipc.VoiceSending{Bitrate: s.Bitrate}
+		}
 	default:
 		v.mu.Unlock()
 		return
@@ -1293,9 +1302,8 @@ func (v *Voice) ended(c *call, why string, by *voiceipc.Devices) {
 	// not lost, and the status says nothing more of any rejoin it came from.
 	v.crumb, v.status.Rejoin = nil, nil
 	v.status.EndedInCall = v.status.State == ipc.VoiceInCall
-	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceIdle, "", reason(why), nil
-	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Input = nil, nil, nil
+	v.status.State, v.status.Channel, v.status.Reason = ipc.VoiceIdle, "", reason(why)
+	clearCall(&v.status)
 	if by != nil {
 		v.status.Microphone, v.status.Speakers = statusDevices(*by)
 	}
@@ -1383,10 +1391,12 @@ func (v *Voice) leftNothing() {
 	clearCall(&v.status)
 }
 
-// clearCall clears what a status says of a call, for a status with none.
+// clearCall clears what a status says of a call, for a status with none. It is the one list of those
+// fields: every end and every join clears through it, and a field a call adds goes here. While they were four
+// lists, the downlink (M36a) went into three, and a lost call's status still said it was capped.
 func clearCall(st *ipc.VoiceStatus) {
 	st.Processing, st.Microphone, st.Speakers, st.Rights = nil, nil, nil, nil
-	st.Speaking, st.DSP, st.Input = nil, nil, nil
+	st.Speaking, st.DSP, st.Input, st.Downlink, st.Sending = nil, nil, nil, nil, nil
 }
 
 // leaveCurrent ends the call there is, if any, and leaves the status alone otherwise: a join, which sets
@@ -1409,9 +1419,8 @@ func (v *Voice) leave(c *call, why string) ipc.VoiceStatus {
 	}
 	v.current = nil
 	v.status.EndedInCall = v.status.State == ipc.VoiceInCall
-	v.status.State, v.status.Channel, v.status.Reason, v.status.Processing = ipc.VoiceIdle, "", why, nil
-	v.status.Microphone, v.status.Speakers, v.status.Rights = nil, nil, nil
-	v.status.Speaking, v.status.DSP, v.status.Input = nil, nil, nil
+	v.status.State, v.status.Channel, v.status.Reason = ipc.VoiceIdle, "", why
+	clearCall(&v.status)
 	w := c.worker
 	// A call left is not joined again, unless the daemon is what is stopping (M36's D6): that keeps the
 	// breadcrumb, for the start that follows a restart.

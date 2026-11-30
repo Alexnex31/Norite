@@ -17,7 +17,7 @@
       ]
     },
     "WorkerFrame": {
-      "description": "What the worker sends: Hello first and once, Offer once after Join, then State as its call changes, and from its first State, Devices as its microphone and speakers change (M32), DSP as its audio processing changes and, once ready, Speaking as who speaks changes (M34).",
+      "description": "What the worker sends: Hello first and once, Offer once after Join, then State as its call changes, and from its first State, Devices as its microphone and speakers change (M32), DSP as its audio processing changes and, once ready, Speaking as who speaks changes (M34), and Downlink and Sending as what its downlink carries and what the voice server asks it to send change (M36a).",
       "oneOf": [
         {
           "$ref": "#/$defs/Hello"
@@ -36,6 +36,12 @@
         },
         {
           "$ref": "#/$defs/DSPFrame"
+        },
+        {
+          "$ref": "#/$defs/DownlinkFrame"
+        },
+        {
+          "$ref": "#/$defs/SendingFrame"
         }
       ]
     },
@@ -125,7 +131,7 @@
             "sdp": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 12288
+              "maxLength": 16384
             }
           }
         },
@@ -193,14 +199,24 @@
                         "microphone": {
                           "properties": {
                             "state": {
-                              "enum": ["refused", "no_device", "no_session", "failed"]
+                              "enum": [
+                                "refused",
+                                "no_device",
+                                "no_session",
+                                "failed"
+                              ]
                             }
                           }
                         },
                         "speakers": {
                           "properties": {
                             "state": {
-                              "enum": ["refused", "no_device", "no_session", "failed"]
+                              "enum": [
+                                "refused",
+                                "no_device",
+                                "no_session",
+                                "failed"
+                              ]
                             }
                           }
                         },
@@ -456,7 +472,7 @@
             "sdp": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 12288
+              "maxLength": 16384
             },
             "ice_servers": {
               "type": "array",
@@ -621,6 +637,141 @@
         }
       }
     },
+    "DownlinkFrame": {
+      "type": "object",
+      "description": "op 7 (M36a): what the listener's downlink carries, each time what it leaves a voice, whether that limits the call, or whether it can be measured changes.",
+      "required": [
+        "op",
+        "d",
+        "s",
+        "t"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": 7
+        },
+        "d": {
+          "$ref": "#/$defs/Downlink"
+        },
+        "s": {
+          "type": "null"
+        },
+        "t": {
+          "type": "null"
+        }
+      }
+    },
+    "Downlink": {
+      "type": "object",
+      "description": "bitrate is what the listener's downlink leaves each voice it hears, in bits a second, the channel's bitrate when nothing limits it; limited whether that is under the channel's bitrate, the downlink lowering the whole call and never the voices heard; loss the downlink's loss over its window, from 0 to 1; queue_ms the queue standing on it; measurable whether the voice server writes the transport-wide number and send time the worker measures by. Unmeasurable, nothing adapts and nothing is limited, and a limit is never under the voice server's floor of 32000.",
+      "required": [
+        "bitrate",
+        "limited",
+        "loss",
+        "queue_ms",
+        "measurable"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bitrate": {
+          "type": "integer",
+          "minimum": 16000,
+          "maximum": 224000
+        },
+        "limited": {
+          "type": "boolean"
+        },
+        "loss": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "queue_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "measurable": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "limited": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "measurable": {
+            "const": true
+          },
+          "bitrate": {
+            "minimum": 32000
+          }
+        }
+      }
+    },
+    "SendingFrame": {
+      "type": "object",
+      "description": "op 8 (M36a): what the voice server asks the worker to send at, each time that changes.",
+      "required": [
+        "op",
+        "d",
+        "s",
+        "t"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": 8
+        },
+        "d": {
+          "$ref": "#/$defs/Sending"
+        },
+        "s": {
+          "type": "null"
+        },
+        "t": {
+          "type": "null"
+        }
+      }
+    },
+    "Sending": {
+      "type": "object",
+      "description": "bitrate is the most the worker sends at, in bits a second, the channel's bitrate unless the voice server asks for less; lowered whether it asks for less, for the slowest downlink in the call, never under its floor of 32000. The worker's own uplink can lower what it sends further (M31), which this does not say.",
+      "required": [
+        "bitrate",
+        "lowered"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bitrate": {
+          "type": "integer",
+          "minimum": 16000,
+          "maximum": 224000
+        },
+        "lowered": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "lowered": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "bitrate": {
+            "minimum": 32000
+          }
+        }
+      }
+    },
     "DSP": {
       "type": "object",
       "description": "starting while the processing compiles; running with the stages that process the microphone; failed for the rest of the call, reason saying why. RNNoise runs whenever it runs, for the audio level's V flag.",
@@ -750,7 +901,7 @@
             "null"
           ],
           "minimum": 1,
-          "maximum": 3
+          "maximum": 19
         }
       }
     },

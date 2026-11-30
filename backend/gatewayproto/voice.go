@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+
+	"github.com/Alexnex31/Norite/backend/voiceproto"
 )
 
-// MaxVoiceOffer bounds op 4's offer: M26's 12 KiB, which keeps the frame under the gateway's 16 KiB.
-const MaxVoiceOffer = 12 << 10
+// MaxVoiceOffer bounds op 4's offer: the SFU's own bound, 16 KiB since M36a's nineteen slots, which keeps the
+// frame under the gateway's 24 KiB.
+const MaxVoiceOffer = voiceproto.MaxOffer
 
 // VoiceStateUpdate is op 4 (M33): a join, carrying the voice-worker's offer, a leave, whose ChannelID is
 // nil, or since M34 an update, which names the session's call and what the caller has set on themselves.

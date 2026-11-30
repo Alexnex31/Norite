@@ -78,6 +78,15 @@ func TestEveryFrameIsTheContracts(t *testing.T) {
 		{"the DSP starting", OpDSP, DSP{State: DSPStarting}, true},
 		{"the DSP running", OpDSP, DSP{State: DSPRunning, EchoCancellation: true, AutoGain: true}, true},
 		{"the DSP failed", OpDSP, DSP{State: DSPFailed, Reason: strings.Repeat("r", MaxReason)}, true},
+		{"the downlink limited", OpDownlink, Downlink{Bitrate: 40_000, Limited: true, Loss: 0.09, QueueMs: 140,
+			Measurable: true}, true},
+		{"the downlink unmeasured", OpDownlink, Downlink{Bitrate: 128_000}, true},
+		{"the downlink at its bounds", OpDownlink, Downlink{Bitrate: MaxBitrate, Loss: 1, QueueMs: MaxQueueMs,
+			Measurable: true}, true},
+		{"the downlink at the floor", OpDownlink, Downlink{Bitrate: voiceproto.SendFloor, Limited: true,
+			Measurable: true}, true},
+		{"sending lowered", OpSending, Sending{Bitrate: voiceproto.SendFloor, Lowered: true}, true},
+		{"sending at the channel's", OpSending, Sending{Bitrate: MinBitrate}, true},
 		{"join", OpJoin, Join{Loopback: true, Input: Input{Mode: InputVoice}}, false},
 		{"join by push-to-talk", OpJoin, Join{Input: Input{Mode: InputPushToTalk}}, false},
 		{"input", OpInput, Input{Mode: InputPushToTalk, Held: true}, false},
@@ -144,6 +153,18 @@ func TestTheContractAndTheChecksRefuseTheSameThings(t *testing.T) {
 		{"a DSP failed saying nothing", OpDSP, DSP{State: DSPFailed}},
 		{"a reason for a DSP running", OpDSP, DSP{State: DSPRunning, Reason: "r"}},
 		{"a DSP reason past the bound", OpDSP, DSP{State: DSPFailed, Reason: strings.Repeat("r", MaxReason+1)}},
+		{"a bitrate past the channel's bound", OpDownlink, Downlink{Bitrate: MaxBitrate + 1}},
+		{"a bitrate under the channel's bound", OpDownlink, Downlink{Bitrate: MinBitrate - 1}},
+		{"a loss past all", OpDownlink, Downlink{Bitrate: 128_000, Loss: 1.5}},
+		{"a negative loss", OpDownlink, Downlink{Bitrate: 128_000, Loss: -0.1}},
+		{"a queue past the bound", OpDownlink, Downlink{Bitrate: 128_000, QueueMs: MaxQueueMs + 1}},
+		{"a negative queue", OpDownlink, Downlink{Bitrate: 128_000, QueueMs: -1}},
+		{"a limit nothing measured", OpDownlink, Downlink{Bitrate: 40_000, Limited: true}},
+		{"a limit under the floor", OpDownlink, Downlink{Bitrate: voiceproto.SendFloor - 1, Limited: true,
+			Measurable: true}},
+		{"sending past the channel's bound", OpSending, Sending{Bitrate: MaxBitrate + 1}},
+		{"sending under the channel's bound", OpSending, Sending{Bitrate: MinBitrate - 1}},
+		{"sending lowered under the floor", OpSending, Sending{Bitrate: voiceproto.SendFloor - 1, Lowered: true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -252,6 +273,7 @@ func TestTheOpsAreTheContracts(t *testing.T) {
 	want := map[int]string{int(OpHello): "Hello", int(OpOffer): "Offer", int(OpState): "State",
 		int(OpDevices): "Devices", int(OpJoin): "Join", int(OpAnswer): "Answer", int(OpLeave): "Leave",
 		int(OpRights): "RightsFrame", int(OpSpeaking): "SpeakingFrame", int(OpDSP): "DSPFrame",
+		int(OpDownlink): "DownlinkFrame", int(OpSending): "SendingFrame",
 		int(OpSubscribe): "SubscribeFrame", int(OpProcessing): "ProcessingFrame", int(OpInput): "InputFrame"}
 	require.Equal(t, want, got)
 }

@@ -2348,3 +2348,23 @@ carries the condition that would reopen it.
   not heard. A logoff followed by another login within the minute rejoins, as a restart does.
 - **Reopens if**: the bound grows past what a service manager's restart needs, a rejoin follows an end the
   instance or the person chose, or a rejoin starts without the status saying so.
+
+## M36a — Voice downlink adaptation
+
+### A listener can hold a whole room at the floor
+- **Raised**: M36a's revised plan, D18
+- **Verdict**: accepted risk
+- **Why**: a listener's `downlink` message is believed: the SFU asks every sender in the room for the least
+  any listener's budget leaves a voice, so one connection that reports a budget of nothing lowers everybody
+  it shares a room with. What bounds it is the floor, `voiceproto.SendFloor`, 32 kbps a voice, which the SFU
+  never goes under (`room.assignLocked`) and the worker refuses to be asked under (`control.onSend`): speech
+  stays good at it, and no voice is ever dropped, so the worst a hostile listener does is what a slow one
+  does. A listener is a connection the coordinator admitted to the channel (rule 1), its messages counted
+  against `MessagesPerSecond` and decoded strictly, and a budget past every slot at a track's bound or a
+  loss outside 0 to 1 closes the connection. The FEC it can ask for is bounded at `voiceproto.MaxRoomLoss`,
+  25%, M31's own bound on a caller's uplink. Believing a budget only while the SFU's own RTCP from that
+  listener backs it was the alternative, and would make the SFU interpret RTCP it only bounds today (M26).
+- **Reopens if**: the floor goes under what speech needs, the ceiling or the FEC comes to reach anything but
+  a sender's encoder (a transcoder, a recording), a room grows past what one listener's report should be
+  able to lower, or public matchmaking (M66) puts strangers in a room, where one stranger's report would lower
+  everybody else's call.

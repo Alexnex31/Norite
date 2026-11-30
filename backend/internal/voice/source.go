@@ -34,6 +34,9 @@ type source struct {
 	// slots are the slots this source fills now, swapped whole when the room reassigns them, so the
 	// read loop never takes the room's lock.
 	slots atomic.Pointer[[]*slot]
+	// spoke is when the room last judged the source speaking, under the room's lock: what a listener's
+	// budget is shared over (M36a, voicesHold).
+	spoke time.Time
 
 	// loudness is how loud the sender has been lately, by the levels it reports, and speaking whether it
 	// counts as speaking. Both decay when packets stop.

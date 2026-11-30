@@ -438,11 +438,12 @@ func TestThePersonsSwitchesEndWithTheSignIn(t *testing.T) {
 	require.Equal(t, []string{"9"}, st.LocalMutes, "another sign-in's mutes carried over")
 }
 
-// What the worker says of who speaks or of its processing that no correct worker says breaks the protocol,
-// and ends the call, as any such frame does.
+// What the worker says of who speaks, of its processing, of its downlink or of what it sends (M36a) that no
+// correct worker
+// says breaks the protocol, and ends the call, as any such frame does.
 func TestAWorkerSpeakingOutOfTurnIsKilled(t *testing.T) {
 	fast(t)
-	for _, mode := range []string{"speaksbadly", "dspbadly"} {
+	for _, mode := range []string{"speaksbadly", "dspbadly", "downlinkbadly", "sendingbadly"} {
 		v := standinVoice(t, mode, &selfServer{})
 		// As the join waits on the microphone, or once it is up: either way the worker is gone, saying why.
 		if _, err := v.Join(context.Background(), "1", ipc.VoiceAllOn()); err != nil {
@@ -452,6 +453,30 @@ func TestAWorkerSpeakingOutOfTurnIsKilled(t *testing.T) {
 			st := v.Status()
 			return st.State == ipc.VoiceIdle && strings.Contains(st.Reason, "broke the protocol")
 		}, 5*time.Second, 10*time.Millisecond, "%s: %+v", mode, v.Status())
+	}
+}
+
+// What the downlink carries and what this voice is sent at reach the status while they lower the call, and
+// leave it when they no longer do and when the call ends (M36a).
+func TestTheDownlinkReachesTheStatusWhileItLowersTheCall(t *testing.T) {
+	fast(t)
+	for _, mode := range []string{"downlink", "downlinklifts"} {
+		v := standinVoice(t, mode, &selfServer{})
+		_, err := v.Join(context.Background(), "1", ipc.VoiceAllOn())
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			st := v.Status()
+			return st.Downlink != nil && *st.Downlink == ipc.VoiceDownlink{Bitrate: 40_000, Loss: 0.09} &&
+				st.Sending != nil && *st.Sending == ipc.VoiceSending{Bitrate: 40_000}
+		}, 5*time.Second, 10*time.Millisecond, "%s: %+v", mode, v.Status())
+		if mode == "downlinklifts" {
+			require.Eventually(t, func() bool { st := v.Status(); return st.Downlink == nil && st.Sending == nil },
+				5*time.Second, 10*time.Millisecond, "a limit lifted stayed in the status")
+			continue
+		}
+		left := v.Leave()
+		require.Nil(t, left.Downlink, "a call left kept its downlink's limit")
+		require.Nil(t, left.Sending, "a call left kept what its voice was sent at")
 	}
 }
 

@@ -309,9 +309,8 @@ func TestAQuietTickPublishesNothing(t *testing.T) {
 	}
 }
 
-// A cap is over the connection's slots of every kind together, as the contract says, not per kind: with
-// video slots (M105–M107), a cap of two per kind would fill four.
-func TestACapCountsEveryKindTogether(t *testing.T) {
+// twoKinds is a room whose receiver has two slots of each kind, and two senders of each kind to fill them.
+func twoKinds() (*room, *conn) {
 	s := &SFU{lim: DefaultLimits(), log: zerolog.Nop()}
 	r := newRoom(s, ids.MustNext())
 	member := func() *conn {
@@ -334,9 +333,51 @@ func TestACapCountsEveryKindTogether(t *testing.T) {
 		src := &source{conn: member(), id: uint32(i + 1), kind: kind, codec: "audio/opus"}
 		r.sources[src.id] = src
 	}
-	recv.sub = subscription{cap: 2}
+	return r, recv
+}
+
+// filled counts the slots of each kind the receiver's map fills.
+func filled(c *conn) map[string]int {
+	n := map[string]int{}
+	for _, e := range c.slotMap {
+		n[e.Kind]++
+	}
+	return n
+}
+
+// A cap is over the connection's slots of every kind together, as the contract says, not per kind: with
+// video slots (M105–M107), a cap of two per kind would fill four.
+func TestACapCountsEveryKindTogether(t *testing.T) {
+	r, recv := twoKinds()
+	recv.sub = noSubscription
+	recv.sub.cap = 2
 	r.assign()
 	if n := len(recv.slotMap); n != 2 {
 		t.Fatalf("a cap of two filled %d slots across two kinds", n)
+	}
+}
+
+// A kind's cap bounds that kind and leaves the others to the cap over all of them (M36a): a listener's
+// downlink carrying one voice takes nothing from video, and the person's own cap still holds over both.
+func TestAKindsCapBoundsThatKindAlone(t *testing.T) {
+	one := 1
+	for _, tc := range []struct {
+		name         string
+		cap          int
+		audio, video int
+	}{
+		{"alone", -1, 1, 2},
+		{"under the cap over every kind", 2, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, recv := twoKinds()
+			recv.sub = noSubscription
+			recv.sub.cap = tc.cap
+			recv.sub.audioCap = one
+			r.assign()
+			if got := filled(recv); got[voiceproto.KindAudio] != tc.audio || got[voiceproto.KindVideo] != tc.video {
+				t.Fatalf("filled %v, want %d audio and %d video", got, tc.audio, tc.video)
+			}
+		})
 	}
 }

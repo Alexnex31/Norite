@@ -20,6 +20,7 @@ import (
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/Alexnex31/Norite/backend/voiceproto"
@@ -42,6 +43,9 @@ type Options struct {
 	// offer those alone: a client whose network refuses UDP to the SFU, with nothing left but the relay.
 	ICEServers []webrtc.ICEServer
 	RelayOnly  bool
+	// Downlink offers the transport-wide number and abs-send-time, which the SFU then writes on what it
+	// sends this client (M36a), as the voice-worker offers them.
+	Downlink bool
 }
 
 // Client is one voice connection's client end.
@@ -93,10 +97,16 @@ func New(opts Options) (*Client, error) {
 	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
 	}
-	if err := media.RegisterHeaderExtension(
-		webrtc.RTPHeaderExtensionCapability{URI: voiceproto.AudioLevelURI}, webrtc.RTPCodecTypeAudio,
-	); err != nil {
-		return nil, err
+	uris := []string{voiceproto.AudioLevelURI}
+	if opts.Downlink {
+		uris = append(uris, sdp.TransportCCURI, sdp.ABSSendTimeURI)
+	}
+	for _, uri := range uris {
+		if err := media.RegisterHeaderExtension(
+			webrtc.RTPHeaderExtensionCapability{URI: uri}, webrtc.RTPCodecTypeAudio,
+		); err != nil {
+			return nil, err
+		}
 	}
 	reg := &interceptor.Registry{}
 	if err := webrtc.ConfigureRTCPReports(reg); err != nil {
@@ -286,7 +296,10 @@ type Packet struct {
 	Payload []byte
 	// Extensions counts the header extensions the packet carried.
 	Extensions int
-	At         time.Time
+	// Wide is the transport-wide number the SFU wrote, and SendTime its abs-send-time, each -1 for none
+	// (M36a).
+	Wide, SendTime int
+	At             time.Time
 }
 
 // SendMessage encodes and sends a message on the data channel.
@@ -311,13 +324,19 @@ func (c *Client) SendRawUnchecked(b []byte) error { return c.dc.SendText(string(
 
 // Subscribe sends a subscription naming users by id.
 func (c *Client) Subscribe(pin, drop []string, slotCap *int) error {
+	return c.SubscribeCaps(pin, drop, slotCap, nil)
+}
+
+// SubscribeCaps is Subscribe with a cap per kind as well (M36a).
+func (c *Client) SubscribeCaps(pin, drop []string, slotCap *int, caps *voiceproto.Caps) error {
 	if pin == nil {
 		pin = []string{}
 	}
 	if drop == nil {
 		drop = []string{}
 	}
-	return c.SendMessage(voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: pin, Drop: drop, Cap: slotCap})
+	return c.SendMessage(voiceproto.Subscribe{Op: voiceproto.OpSubscribe, Pin: pin, Drop: drop, Cap: slotCap,
+		Caps: caps})
 }
 
 // Messages is everything that arrived on the data channel, raw.
@@ -469,7 +488,9 @@ func (c *Client) record(track *webrtc.TrackRemote, r *webrtc.RTPReceiver) {
 			mid = tr.Mid()
 		}
 	}
-	levelID := extensionID(r.GetParameters().HeaderExtensions, voiceproto.AudioLevelURI)
+	exts := r.GetParameters().HeaderExtensions
+	levelID := extensionID(exts, voiceproto.AudioLevelURI)
+	wideID, sendTimeID := extensionID(exts, sdp.TransportCCURI), extensionID(exts, sdp.ABSSendTimeURI)
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
@@ -488,7 +509,13 @@ func (c *Client) record(track *webrtc.TrackRemote, r *webrtc.RTPReceiver) {
 			got := Packet{
 				Mid: mid, SSRC: p.SSRC, Seq: p.SequenceNumber, TS: p.Timestamp, CSRC: append([]uint32(nil), p.CSRC...),
 				Marker: p.Marker, Level: -1, Payload: append([]byte(nil), p.Payload...),
-				Extensions: len(p.Extensions), At: time.Now(),
+				Extensions: len(p.Extensions), Wide: -1, SendTime: -1, At: time.Now(),
+			}
+			if b := p.GetExtension(wideID); wideID != 0 && len(b) == 2 {
+				got.Wide = int(b[0])<<8 | int(b[1])
+			}
+			if b := p.GetExtension(sendTimeID); sendTimeID != 0 && len(b) == 3 {
+				got.SendTime = int(b[0])<<16 | int(b[1])<<8 | int(b[2])
 			}
 			if levelID != 0 {
 				if b := p.GetExtension(levelID); b != nil {
@@ -514,6 +541,9 @@ type SendOptions struct {
 	// Extra, when set, adds a header extension of no negotiated meaning under id 14 to every packet: what
 	// a sender might put there that the SFU must not forward.
 	Extra []byte
+	// Lost, when it reports true for a packet, numbers it and does not send it: a packet the sender's own
+	// uplink lost.
+	Lost func(i int) bool
 }
 
 // Loud is a level a speaking client sends.
@@ -559,8 +589,10 @@ func (c *Client) Send(ctx context.Context, packets [][]byte, opts SendOptions) e
 				return err
 			}
 		}
-		if err := c.send.WriteRTP(p); err != nil {
-			return err
+		if opts.Lost == nil || !opts.Lost(i) {
+			if err := c.send.WriteRTP(p); err != nil {
+				return err
+			}
 		}
 		c.seq++
 		c.ts += FrameSamples

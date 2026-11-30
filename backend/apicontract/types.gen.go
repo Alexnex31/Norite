@@ -698,8 +698,10 @@ type CreateChannelRequest struct {
 	Topic    *string    `json:"topic,omitempty"`
 
 	// Type Text, voice, or category. See `Channel.type` for the values a guild cannot contain.
-	Type      CreateChannelRequestType `json:"type"`
-	UserLimit *int                     `json:"user_limit,omitempty"`
+	Type CreateChannelRequestType `json:"type"`
+
+	// UserLimit The most accounts in the channel's call at once, 0 or absent for no limit of the channel's own. A call holds at most 20 connections whatever this says, so that everyone in it can hear everyone who speaks (M36a); a channel stored past 20 before M36a counts as 20.
+	UserLimit *int `json:"user_limit,omitempty"`
 }
 
 // CreateChannelRequestType Text, voice, or category. See `Channel.type` for the values a guild cannot contain.
@@ -1719,7 +1721,9 @@ type UpdateChannelRequest struct {
 	Nsfw       *bool   `json:"nsfw,omitempty"`
 	Position   *int    `json:"position,omitempty"`
 	Topic      *string `json:"topic,omitempty"`
-	UserLimit  *int    `json:"user_limit,omitempty"`
+
+	// UserLimit The most accounts in the channel's call at once, 0 or absent for no limit of the channel's own. A call holds at most 20 connections whatever this says, so that everyone in it can hear everyone who speaks (M36a); a channel stored past 20 before M36a counts as 20.
+	UserLimit *int `json:"user_limit,omitempty"`
 }
 
 // UpdateGuildRequest Every field optional; an absent one is left alone. At least conceptually a caller sends only what it means to change.

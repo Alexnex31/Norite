@@ -24,6 +24,8 @@
         "max_streams",
         "speaking",
         "dsp",
+        "downlink",
+        "sending",
         "input",
         "rejoin"
       ],
@@ -159,13 +161,13 @@
           "description": "Whom you muted for yourself alone (M34), sorted, as user ids: the voice server sends you nothing of them. Never a report. [] for nobody."
         },
         "max_streams": {
-          "description": "How many people you hear at once (M34), 1 to 3, or null for everybody the call has room for.",
+          "description": "How many people you hear at once (M34), 1 to 19, or null for everybody the call has room for.",
           "type": [
             "integer",
             "null"
           ],
           "minimum": 1,
-          "maximum": 3
+          "maximum": 19
         },
         "speaking": {
           "type": "array",
@@ -212,6 +214,59 @@
                 },
                 "auto_gain": {
                   "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "downlink": {
+          "description": "What your connection leaves each voice you hear (M36a), while that is under the channel's bitrate: more lost too much or queued, and the voice server lowers the whole call for it, never the voices you hear. null when it carries the channel's bitrate, with no call, and when the voice server writes nothing to measure it by.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bitrate",
+                "loss"
+              ],
+              "properties": {
+                "bitrate": {
+                  "type": "integer",
+                  "minimum": 32000,
+                  "maximum": 224000,
+                  "description": "What each voice reaches you at, in bits a second."
+                },
+                "loss": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1,
+                  "description": "What your connection lost when it was last measured, from 0 to 1."
+                }
+              }
+            }
+          ]
+        },
+        "sending": {
+          "description": "What the voice server asks your voice to be sent at (M36a), while that is under the channel's bitrate, for the slowest connection in the call; null otherwise and with no call.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bitrate"
+              ],
+              "properties": {
+                "bitrate": {
+                  "type": "integer",
+                  "minimum": 32000,
+                  "maximum": 224000,
+                  "description": "What your voice is sent at, at most, in bits a second."
                 }
               }
             }

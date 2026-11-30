@@ -380,16 +380,19 @@ func between(from, to int, src func(int, []int16)) func(int, []int16) {
 	}
 }
 
-// Four people speak into three slots. When one stops and the fourth starts, the SFU gives the fourth a
-// slot one of the others had: the listener's decoder for that slot is reset before it decodes the
-// newcomer, who is heard. Under WebAssembly the reset is a new instance (internal/opus).
+// Four people speak to a listener who hears three at once, by their own choice (M34's cap; since M36a a
+// worker has a slot for everybody else in a room, so nothing else fills a slot another had). When one
+// stops and the fourth starts, the SFU gives the fourth the slot the other had: the listener's decoder for
+// that slot is reset before it decodes the newcomer, who is heard. Under WebAssembly the reset is a new
+// instance (internal/opus).
 func TestASlotThatChangesSenderResetsItsDecoder(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds M26's harness and makes real calls")
 	}
 	h := startHarness(t)
 	listener := &audiotest.Device{}
-	sl := h.join(t, "1", "9", listener, Options{})
+	three := 3
+	sl := h.join(t, "1", "9", listener, Options{subscribe: &voiceipc.Subscribe{Drop: []string{}, Cap: &three}})
 	// Tones RNNoise takes for a voice, by a margin, so the gate lets them through (M35's step 0: 700 Hz and
 	// 1100 Hz, which this test used before, read as a voice a quarter of the time and never).
 	for i, hz := range []float64{300, 500, 600} {
@@ -410,7 +413,7 @@ func TestASlotThatChangesSenderResetsItsDecoder(t *testing.T) {
 	}
 	m.mu.Unlock()
 	// Three slots' first senders need no reset; the fourth sender, taking a slot over, does.
-	if senders < 4 || resets < 1 || resets != senders-len(m.slots) {
+	if senders < 4 || resets < 1 || resets != senders-three {
 		t.Errorf("the slots carried %d senders and reset %d times, want 4 and 1", senders, resets)
 	}
 	heard, _ := listener.Heard()

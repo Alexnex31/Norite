@@ -44,6 +44,18 @@ derived secret and nothing replayable against the API.
 - `MediaCoordinator.AllocateSession`, which this record names below, is built as the voice coordinator's
   join (`backend/internal/voice/coordinator`), and `VoiceServerInfo` as `VOICE_SERVER_UPDATE`.
 
+**Amended at M36a (2026-11-25, revised 2026-11-27)**, in one place, not changing what authenticates a
+connection: **a receiver reports what its own downlink carries, and the SFU lowers the room for it.** The
+SFU writes a transport-wide number and abs-send-time on what it sends each receiver, per hop as everything
+here is; the receiver's worker measures its downlink from them and sends a budget on the data channel
+(`downlink`). The SFU combines every receiver's budget into one ceiling for the room, and asks every sender
+for it (`send`): a slow link lowers everybody's bitrate and never drops a voice, since everyone in a call
+who speaks is heard (rule 25). The SFU still reads no feedback from a receiver and judges no link; what it
+keeps of one is the number the receiver reported, bounded at the floor. The first form of this amendment
+had the receiver ask for fewer audio slots (`caps`), which dropped voices, and was replaced; `caps` stays in
+the subscribe for M107's video. A per-receiver controller in the SFU, fed by feedback, was the
+alternative, and was rejected for the reason it was before: the SFU would judge a link it does not see.
+
 ## Context
 A client's voice-worker holds a **direct WebRTC connection to the SFU** — media never passes through the
 daemon or the backend, which is what makes both the latency and the fault isolation real. So the SFU has to

@@ -15,6 +15,7 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Alexnex31/Norite/backend/voiceproto"
 	"github.com/Alexnex31/Norite/daemon/voiceipc"
 )
 
@@ -139,4 +140,20 @@ func TestTheSFUsRTCPIsBounded(t *testing.T) {
 	if !b.allow(now.Add(time.Second)) {
 		t.Error("a packet a second later was not parsed")
 	}
+}
+
+// The worker's offer is the largest a client makes, with a slot for everybody else in a full room (M36a):
+// the SFU's bound is its measured size and a third, so one that grows past three quarters of the bound
+// fails here before it is refused at a join.
+func TestTheOfferFitsTheSFUsBound(t *testing.T) {
+	s, err := New(voiceipc.Join{}, Options{Version: "0.4.0", Log: io.Discard})
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	offer, err := s.Offer(ctx)
+	require.NoError(t, err)
+	require.Equal(t, Slots, strings.Count(offer, "a=recvonly"), "a receiving section per slot")
+	require.LessOrEqual(t, len(offer), voiceproto.MaxOffer*3/4)
+	t.Logf("an offer of %d slots is %d bytes", Slots, len(offer))
 }

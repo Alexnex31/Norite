@@ -21,19 +21,30 @@ func TestAClientsOfferHasTheShapeTheSFUAdmits(t *testing.T) {
 	}
 }
 
-// The largest offer a client makes is the slot ceiling's, and op 4 has to carry it in the gateway's 16 KiB
-// inbound frame from M33. A Pion client repeats its ICE credentials and fingerprint in every section, so
-// the offer grows with the slots; this is what holds the ceiling and the frame together.
+// The largest offer a client makes is the slot ceiling's, and op 4 has to carry it in the gateway's inbound
+// frame from M33. A Pion client repeats its ICE credentials and fingerprint in every section, so the offer
+// grows with the slots; this is what holds the ceiling and the frame together. The bound is the measured
+// offer and a third (M36a), so an offer that grows past three quarters of it fails here first.
 func TestTheLargestOfferFitsTheBound(t *testing.T) {
 	ceiling := DefaultLimits().Tracks[voiceproto.KindAudio].Slots
 	offer := offerOf(t, newClient(t, ceiling))
-	if len(offer) > voiceproto.MaxOffer {
-		t.Fatalf("an offer at %d slots is %d bytes, over %d", ceiling, len(offer), voiceproto.MaxOffer)
+	if len(offer) > voiceproto.MaxOffer*3/4 {
+		t.Fatalf("an offer at %d slots is %d bytes, over three quarters of %d", ceiling, len(offer),
+			voiceproto.MaxOffer)
 	}
 	if _, err := readOffer(offer, DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("an offer at %d slots is %d bytes", ceiling, len(offer))
+}
+
+// Everyone who speaks is heard (M36a): a listener's slots are everybody else in a full room, so the SFU
+// never has a speaker it cannot forward to somebody.
+func TestAListenerHasASlotForEveryoneElse(t *testing.T) {
+	lim := DefaultLimits()
+	if got := lim.Tracks[voiceproto.KindAudio].Slots; got != lim.ParticipantsPerRoom-1 {
+		t.Fatalf("%d slots in a room of %d", got, lim.ParticipantsPerRoom)
+	}
 }
 
 func TestAnOfferOutsideTheShapeIsRefused(t *testing.T) {

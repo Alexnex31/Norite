@@ -1066,8 +1066,8 @@ guild-channel message/presence/`@mention` events, a blocked author's content is 
 target list entirely, at `gateway.withoutBlocked`, the stage M18 left empty for M70 to fill — never sent over the wire to the blocker's connection, and never merely hidden
 client-side. A block/unblock action updates the affected connection's cached set immediately.
 
-**Voice signaling** (M33): op 4 carries a join, the voice-worker's SDP offer for a voice channel under M26's
-12 KiB bound with `supports_video` (the terminal clients always `false`), or a leave, whose channel is null.
+**Voice signaling** (M33): op 4 carries a join, the voice-worker's SDP offer for a voice channel under the
+SFU's 16 KiB bound (M26's 12 KiB until M36a's nineteen slots) with `supports_video` (the terminal clients always `false`), or a leave, whose channel is null.
 It reaches the voice coordinator (`backend/internal/voice/coordinator`), which reads the database the SFU
 must not, over the SFU's control interface (§6).
 - **A join is answered to the session that sent it and to nobody else**, by `VOICE_SERVER_UPDATE` (the SFU's
@@ -1098,7 +1098,8 @@ must not, over the SFU's control interface (§6).
 - **Who is in a voice channel** is `voice_states`, one row per connection, keyed by it: ADR 0023 lets an
   account hold two. `VOICE_STATE_UPDATE` and `VOICE_STATE_DELETE` reach the channel's viewers, and
   `GET /channels/{id}/voice-states` is what a client connecting later reads. `user_limit` is counted there,
-  in accounts, under a lock on the channel. A single process deletes every row at start; the flagship's
+  in accounts, under a lock on the channel, and so is the room's own bound, 20, whatever `user_limit` says
+  (M36a): a call past it would leave somebody unheard. A single process deletes every row at start; the flagship's
   replicas sweep their own (Phase P).
 - **Mute, deafen and suppress are the client's to apply.** A row carries a moderator's server mute and
   deafen and `suppress`, the account lacking `SPEAK`; the worker stops sending or plays silence, and the SFU
@@ -2401,7 +2402,19 @@ A slot keeps one SSRC towards its receiver; when its sender changes, the SFU rew
 timestamps to stay continuous and puts the sender's source id in the packet's **CSRC**. The data channel
 and the media are separate transports with no order between them, so the slot map says who a source id
 is and the CSRC says which packets are theirs, exact to the packet. RTCP is terminated per hop, and header
-extensions other than the audio level are stripped on forward.
+extensions other than the audio level are stripped on forward. Since M36a the SFU writes two of its own on
+everything it sends a receiver: a transport-wide number counted over all that receiver's slots, and
+abs-send-time. They are what the receiver measures its downlink by. A gap in a slot's rewritten sequence
+numbers is a loss on either hop, the speaker's uplink or the receiver's downlink, while a gap in the
+transport-wide number is the downlink's alone, since a packet the uplink lost never reached the SFU to take
+one. **Everyone in a room who speaks is heard** (rule 25): a room holds 20 connections and a receiver
+receives on 19, everybody else, so the SFU always has a slot for every voice. A receiver whose downlink
+cannot carry them says so as a budget (the data channel's `downlink`, M36a), and the SFU asks every sender in
+the room for one ceiling, the least any receiver's budget leaves each voice it hears, never under 32 kbps,
+with FEC for the most any receiver's own link loses (`send`). A slow link lowers the room's bitrate and
+never a voice; the person's own cap (M34) is the one thing that makes them hear fewer. A subscription can
+cap each kind of slot as well as all of them together (`caps`), which nothing sends for audio since M36a's
+revision and M107's video may.
 
 **Active speaker**: the RFC 6464 audio-level header extension, readable by the SFU without touching the
 payload, drives both the indicator and selective forwarding. Levels are self-reported, so the SFU
@@ -2425,9 +2438,9 @@ double-talk handling is where the older component falls behind what users expect
 
 **Call quality**: Opus at **128 kbps** by default since M33, per-channel configurable from 16 to 224 kbps,
 with in-band FEC and DTX enabled. 224 kbps is the most a 20 ms packet with its headers carries under the
-SFU's 256 kbps per-track bound, measured on speech. The cost of the default is downstream: twenty callers are
-about 2.5 Mbps to each listener unless the listener caps it, by hand since M34 (`norite voice streams`) and
-by itself from M36a. The remaining determinant is geography: mouth-to-ear latency is dominated by the
+SFU's 256 kbps per-track bound, measured on speech. The cost of the default is downstream: a full room of
+twenty with everybody speaking is about 2.8 Mbps on the wire to each listener, which since M36a a slow
+listener lowers for the whole room rather than for itself, to 32 kbps a voice at worst. The remaining determinant is geography: mouth-to-ear latency is dominated by the
 network leg, so a user far from the SFU sees a less fluid
 conversation that no codec or DSP work compensates for. The coordinator's join chooses which SFU
 serves a session, so **proximity routing is a seam already in place**; v1 runs a single region deliberately.
@@ -3280,14 +3293,28 @@ during implementation, and must be documented plainly wherever the relevant subs
     within a talk-spurt, arrivals spaced wider than departures past 1.03, read the link as full at any
     depth, and cut on loss past 5%. On a 35 ms buffer at 64 kbit/s a real call loses 5 to 7%, against 16%
     without it; the link test's 2 to 3% is lower, since speech's packets vary in size.
-- **A receiver's downlink adapts to nothing.**
+- **A receiver's downlink adapted to nothing until M36a, and now lowers the whole room.**
   - **Why:** the controller is per hop. A sender follows its own uplink, and the SFU forwards every slot at
     its sender's bitrate, with no simulcast and no transcoding.
-  - **The effect:** a receiver on a weak link gets up to 16 slots of up to 128 kbps by default, whatever it
-    can carry.
-  - **The answer:** subscription, which is client-driven and capped (ADR 0023). Since M34 a person caps it
-    by hand (`norite voice streams 1|2|3|all`, `voice.max_streams`). A receiver that caps itself from what
-    its downlink loses is M36a's.
+  - **The effect, before:** a receiver on a weak link got every slot at up to 128 kbps by default, whatever
+    it could carry, and lost on all of them.
+  - **Built at M36a:** the receiver finds a budget from what its downlink carries
+    (`voiceworker/internal/downlink`), measured from the transport-wide number and send time the SFU writes
+    on that hop (§6): cut to 0.85 of what arrived on a queue standing or loss past 5%, a cut that changes
+    nothing undone, since random loss is not a full link, and a climb after 3 to 6 s held to what arrives.
+    The SFU asks every sender for the least any receiver's budget leaves a voice, never under 32 kbps
+    (§6). On a shaped link that carries four fifths of what three speakers send, every voice stays heard,
+    the senders settle near 98 kbps, the downlink loses nothing against 21% unadapted, and every sender is
+    back at 128 kbps within 6 s once the shaping lifts.
+  - **The cost, accepted:** one slow receiver lowers everybody's voice in the room, to 32 kbps at worst,
+    since lowering one sender for one receiver is simulcast's or a mixer's, and neither is built: the
+    author's rule is that nobody goes unheard (rule 25), and a lower bitrate is the cheapest way to keep
+    that. A receiver that cannot carry every voice at the floor still loses on its own link. A hostile one
+    can hold a room at the floor: the security ledger says so.
+  - **What it cannot tell apart:** random loss at the cut line itself, 3% to 5%, from a link that overflows
+    by as much. From the floor, a lifted limit is found in about 17 s in the model, the climb being held to
+    what arrives so that it does not overflow the link it climbs into. A person can still cap the voices
+    they hear by hand (`norite voice streams`, 1 to 19 or all), which is theirs.
 - **A browser alone cannot complete an OAuth sign-in, by design.** The flow is bound to the *client* that
   started it rather than to the browser that walks through it: `/authorize` requires a `flow_challenge` and
   `/auth/oauth/exchange` requires the matching `flow_verifier` (§2). Someone who opens an authorize URL by

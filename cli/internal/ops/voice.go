@@ -91,6 +91,28 @@ func VoiceRights(r *ipc.VoiceRights) []string {
 	return out
 }
 
+// VoiceDownlink words what the call's downlink carries (M36a), for the TUI and the GUI as for the command:
+// what it leaves each voice, while that lowers the call, and nothing otherwise. Every voice is still heard,
+// which is why it says what each reaches the person at rather than whom they hear. The loss is in --json.
+func VoiceDownlink(d *ipc.VoiceDownlink) string {
+	if d == nil {
+		return ""
+	}
+	return fmt.Sprintf("Your connection is slow: the call reaches you at %d kbps a voice", kbps(d.Bitrate))
+}
+
+// VoiceSending words what the voice server asks this account's voice to be sent at (M36a), while it lowers
+// it for somebody's slow connection, and nothing otherwise.
+func VoiceSending(s *ipc.VoiceSending) string {
+	if s == nil {
+		return ""
+	}
+	return fmt.Sprintf("Your voice is sent at %d kbps, for a slow connection in the call", kbps(s.Bitrate))
+}
+
+// kbps is bits a second in kbps, rounded.
+func kbps(bits int) int { return (bits + 500) / 1000 }
+
 // VoiceSelf words what the person set on themselves (M34): a deafen, which mutes too, or a mute, or
 // nothing. Both hold from call to call, so with no call, inCall false, they are said of the next one: "nobody
 // hears you" under "Not in a voice call" read as a call going on unheard (M34's Mac pass).

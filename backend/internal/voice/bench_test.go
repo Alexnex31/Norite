@@ -13,7 +13,8 @@ import (
 )
 
 // discard is a slot's writer with nothing behind it, so the benchmark measures the SFU's own work per
-// packet: the level's re-read, the loudness, and per slot the sender check, the rewrite and the header.
+// packet: the level's re-read, the loudness, and per slot the sender check, the rewrite and the header with
+// its three extensions.
 // What it leaves out is SRTP, Pion's per-packet encryption, which is per receiver and costs more than
 // everything measured here.
 type discard struct{}
@@ -32,7 +33,7 @@ func BenchmarkForward(b *testing.B) {
 			for i := range slots {
 				t := newSlotTrack("audio", 0, opusCapability)
 				t.b = binding{ws: discard{}, ssrc: uint32(100 + i), payloadType: 111, clockRate: 48000,
-					codec: "audio/opus", levelID: 1}
+					codec: "audio/opus", levelID: 1, wideID: 2, sendTimeID: 3}
 				slots[i] = &slot{conn: &conn{}, kind: "audio", codec: "audio/opus", track: t}
 				slots[i].assign(src)
 			}

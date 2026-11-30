@@ -247,7 +247,7 @@ func Command(connect Connector, settings Settings, write Write) *cli.Command {
 			{
 				Name:      "streams",
 				Usage:     "Hear at most this many people at once",
-				ArgsUsage: "1|2|3|all",
+				ArgsUsage: "1..19|all",
 				Description: "Fewer is less of your downlink: each person is up to the channel's bitrate. Set in\n" +
 					"config.toml as shared.voice.max_streams, so it holds for every call, and applied to the\n" +
 					"call you are in at once.",
@@ -549,7 +549,7 @@ func runNext(connect Connector, arg int, prepare preparer, ask asker, next func(
 		case arg == argNone && cmd.Args().Len() != 0:
 			return clierr.Usage("norite voice %s takes no arguments", cmd.Name)
 		case arg == argStreams && (cmd.Args().Len() != 1 || !validStreams(first)):
-			return clierr.Usage("norite voice %s takes 1, 2, 3 or all", cmd.Name)
+			return clierr.Usage("norite voice %s takes 1 to %d, or all", cmd.Name, ipc.MaxStreams)
 		case arg == argMode && (cmd.Args().Len() != 1 || first != "voice" && first != "push-to-talk"):
 			return clierr.Usage("norite voice %s takes voice or push-to-talk", cmd.Name)
 		case arg == argMode:
@@ -678,6 +678,13 @@ func (v view) Text(t *output.Text) {
 	if v.MaxStreams != nil {
 		t.Line("%s.", capitalized(streamsWords(*v.MaxStreams)))
 	}
+	// What the connection carries and what this voice is sent at (M36a), each while it lowers the call. A
+	// person whose own connection lowers the call is told that, which is also why their voice is lowered.
+	if line := ops.VoiceDownlink(v.Downlink); line != "" && v.State != ipc.VoiceIdle {
+		t.Line("%s.", line)
+	} else if line := ops.VoiceSending(v.Sending); line != "" && v.State != ipc.VoiceIdle {
+		t.Line("%s.", line)
+	}
 	// What the devices are doing (M32): during a call, and after one their failing ended. The words are the
 	// client's, and the worker's reason in them is cleaned.
 	for _, line := range ops.VoiceDevices(v.Microphone, v.Speakers, v.goos) {
@@ -709,7 +716,11 @@ func capitalized(s string) string {
 }
 
 func validStreams(s string) bool {
-	return s == config.StreamsAll || (len(s) == 1 && s[0] >= '1' && s[0] <= '0'+ipc.MaxStreams)
+	if s == config.StreamsAll {
+		return true
+	}
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= 1 && n <= ipc.MaxStreams && strconv.Itoa(n) == s
 }
 
 func onOff(on bool) string {
