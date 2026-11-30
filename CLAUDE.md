@@ -598,7 +598,10 @@ agent never creates a `v*` tag or bumps a version.**
   `norite voice status` says "Your connection is slow: the call reaches you at 40 kbps a voice." Built first
   as a cap on the listener's slots, whose manual pass found the controller cutting on an open link after
   every silence past 32 s, abs-send-time's half-period, and whose `/code-review` found nine things, all
-  fixed; then replaced, the measurement kept. Windows was not walked.
+  fixed; then replaced, the measurement kept. Its revised pass, five accounts in one VM and four speaking at
+  once, found the listener's status counting the voices of the last second where the SFU counts those of
+  the last five, so that a conversation's pauses silenced the line or misstated it at the floor; fixed with
+  one hold for both, `voiceproto.VoicesHold`. Windows was not walked.
 
 ## What keeps coming back
 
@@ -646,9 +649,12 @@ that milestone's roadmap entry, commits and ledger entries hold the detail.
   and restarted a server. Before trusting a recovery, cause the loss the way the world does.
 - **A test's silence is not a device's** (M29). Digital silence hid the comfort noise that real quiet
   makes DTX send, and every talk-spurt played 440 ms late. Feed a test the signal the device delivers.
-- **A model that never pauses cannot see a clock wrap** (M36a). The downlink's model spoke without a break,
-  and so did the done-when's tones; a room falls quiet for a minute, which sends nothing, and abs-send-time
-  read across that gap was 64 s wrong. When a value wraps, test across a gap longer than half its period.
+- **A model that never pauses cannot see a clock wrap, or a conversation** (M36a). The downlink's model spoke
+  without a break, and so did the done-when's tones; a room falls quiet for a minute, which sends nothing, and
+  abs-send-time read across that gap was 64 s wrong. When a value wraps, test across a gap longer than half
+  its period. The same model then hid two counts of the voices that disagreed, the worker's over a second and
+  the SFU's over five, which agree while everybody speaks at once and nowhere else: four people talking in
+  sentences showed it at the first pass. Give a model the pauses people make (`sim.turns`).
 - **A test of what is sent is not a test of what is heard** (M30). A sender too slow for real time encoded
   half its frames, and its test counted encodes, while the far end played silence for ten seconds. Assert
   at the far end.
@@ -2741,7 +2747,9 @@ And on what a listener's downlink carries, from M36a:
 - **The controller is `voiceworker/internal/downlink`'s**, pure and on the caller's clock, and finds a budget
   in bits a second of audio: cut to `cutTo` of what arrived over the last whole second on a queue standing
   or loss past 5%, never under the floor for every slot heard, a cut that changed nothing undone, and a
-  climb after the hold held to `headroom` times what arrives over the senders' use. A change to its numbers
+  climb after the hold held to `headroom` times what arrives over the senders' use. It counts the voices a
+  budget is shared over as the SFU does, every slot at a speaker's pace within `voiceproto.VoicesHold`, and
+  keeps the second's count only for whether anybody speaks now. A change to its numbers
   is read against `downlink_test.go`'s model over many seeds, whose senders follow the SFU's ceiling with
   its lag and its spacing, and against the done-when: random loss near the cut line is what it decides
   worst, and a climb from the floor what it does slowest.

@@ -2888,9 +2888,19 @@ of this section.
     the downlink lost nothing over the limit's last ten seconds, against 21% with the controller off, and
     every speaker was back at 128 kbps 5.7 to 5.8 s after the lift. A speaker whose uplink lost 15% lowered
     nobody; a downlink losing 8% at random sized the speakers' FEC for 8%.
+  - **Its manual pass** ran in one unprivileged VM through TURN, with five accounts: four speaking passages
+    at once and one listening behind a shaped downlink. Every leg kept all four voices heard. At 470 kbit/s,
+    four fifths of four voices, the room settled between 70 and 100 kbps and lost under 1% over the limit's
+    last ten seconds; at 260 kbit/s it held the floor, recorded for the author, and lost 2%; a speaker's 15%
+    uplink loss lowered nobody; 8% random loss cut once, for two seconds, undone; and `norite voice streams
+    1` let the room climb back. It found one thing, fixed: the worker shared the budget over the voices of
+    the last second and the SFU over those of the last five, so in a conversation, where two or three of
+    four speak in any second, the listener's line vanished while the room was lowered for it, or said 43
+    kbps a voice at the 32 kbps floor. Both count over `voiceproto.VoicesHold` now
+    (`TestTheStatusCountsTheVoicesTheSFUShares`, on a model whose speakers talk in sentences).
   - **What it costs**: one slow listener lowers the whole room, to 32 kbps a voice at worst, and the
     security ledger says what a hostile one can do with that. From the floor, a lifted limit is found in
-    about 17 s in the model, where the plan hoped for ten: the climb is held to what arrives, which is what
+    about 17 s in the model and 10.5 s in the pass, where the plan hoped for ten: the climb is held to what arrives, which is what
     keeps it from overflowing the link it climbs into. Random loss at the cut line itself, 3% to 5%, still
     cannot be told from a link overflowing by as much.
   - **The first design, kept in the branch's history** (D26): the listener cut a slot of its own on the same
