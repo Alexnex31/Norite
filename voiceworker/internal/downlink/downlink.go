@@ -107,9 +107,9 @@ const (
 	active     = 20
 	activeOver = time.Second
 	// heardOver is how long a slot anything arrived on counts as a voice for the floor: the SFU's own hold
-	// on a voice that paused (voice.voicesHold), and long enough that a slot a full link starves to a packet
-	// every few hundred milliseconds is never missed.
-	heardOver = 5 * time.Second
+	// on a voice that paused (voiceproto.VoicesHold), and long enough that a slot a full link starves to a
+	// packet every few hundred milliseconds is never missed.
+	heardOver = voiceproto.VoicesHold
 	// slotRing is how many of each slot's arrivals are kept to read that by.
 	slotRing = 64
 	// baseWindow is how long the smallest delay is remembered, in two halves as congestion keeps it.
@@ -201,9 +201,12 @@ type Controller struct {
 	bits   [buckets]int64
 	bucket [buckets]int64
 
-	// Slot activity: each slot's newest arrivals, with their sequence numbers.
-	slotAt [Slots][slotRing]slotArrival
-	slotN  [Slots]int
+	// Slot activity: each slot's newest arrivals, with their sequence numbers, and when each slot was last
+	// at a speaker's pace, if ever.
+	slotAt  [Slots][slotRing]slotArrival
+	slotN   [Slots]int
+	pacedAt [Slots]time.Duration
+	paced   [Slots]bool
 
 	// A cut in effect: when it was made, and the first number that arrived once settled, which it is judged
 	// from. judging is set while it awaits its verdict; before is the budget it cut from, and wasLimited
@@ -269,7 +272,7 @@ func (c *Controller) Report(now time.Time) Report {
 		Measurable: c.measuring}
 	if c.limited {
 		r.Budget = int(c.budget)
-		r.PerVoice = c.perVoice(c.filled(at))
+		r.PerVoice = c.perVoice(c.voices(at))
 		r.Limited = r.PerVoice < c.bitrate
 	}
 	return r
@@ -291,6 +294,9 @@ func (c *Controller) Packet(slot, size int, seq uint16, wide uint16, hasWide boo
 	if slot >= 0 && slot < Slots {
 		c.slotAt[slot][c.slotN[slot]%slotRing] = slotArrival{at: at, seq: seq}
 		c.slotN[slot]++
+		if c.atPace(slot, at) {
+			c.pacedAt[slot], c.paced[slot] = at, true
+		}
 	}
 	c.count(size, at)
 	if !hasWide {
@@ -452,27 +458,44 @@ func (c *Controller) lossOver(from, to int64) (float64, int) {
 	return float64(lost) / float64(known), known
 }
 
-// filled is how many slots' sequence numbers advanced by active in the last activeOver.
+// filled is how many slots are at a speaker's pace now.
 func (c *Controller) filled(at time.Duration) int {
 	n := 0
 	for s := range Slots {
-		kept := min(c.slotN[s], slotRing)
-		if kept < 2 {
-			continue
+		if c.atPace(s, at) {
+			n++
 		}
-		newest := c.slotAt[s][(c.slotN[s]-1)%slotRing]
-		if at-newest.at > activeOver {
-			continue
+	}
+	return n
+}
+
+// atPace is whether slot s's sequence numbers advanced by active in the last activeOver.
+func (c *Controller) atPace(s int, at time.Duration) bool {
+	kept := min(c.slotN[s], slotRing)
+	if kept < 2 {
+		return false
+	}
+	newest := c.slotAt[s][(c.slotN[s]-1)%slotRing]
+	if at-newest.at > activeOver {
+		return false
+	}
+	span := 0
+	for i := 1; i < kept; i++ {
+		a := c.slotAt[s][(c.slotN[s]-1-i)%slotRing]
+		if at-a.at > activeOver {
+			break
 		}
-		span := 0
-		for i := 1; i < kept; i++ {
-			a := c.slotAt[s][(c.slotN[s]-1-i)%slotRing]
-			if at-a.at > activeOver {
-				break
-			}
-			span = max(span, int(int16(newest.seq-a.seq))) //nolint:gosec // the 16 bits' signed distance
-		}
-		if span >= active {
+		span = max(span, int(int16(newest.seq-a.seq))) //nolint:gosec // the 16 bits' signed distance
+	}
+	return span >= active
+}
+
+// voices is how many slots were at a speaker's pace in the last VoicesHold: the voices the SFU shares a
+// budget over, which a conversation's pauses do not take from it.
+func (c *Controller) voices(at time.Duration) int {
+	n := 0
+	for s := range Slots {
+		if c.paced[s] && at-c.pacedAt[s] < voiceproto.VoicesHold {
 			n++
 		}
 	}
@@ -513,7 +536,7 @@ func (c *Controller) decide(at time.Duration) {
 	if c.changed && at-c.changedAt < spacing {
 		return
 	}
-	voices := c.filled(at)
+	speaking, voices := c.filled(at), c.voices(at)
 	// What arrived since the last cut settled, never what it acted on: cutWindow numbers of it. On 50, 3%
 	// random loss read past 5% one window in four, and on 150, 2% random loss cut every half minute. A full
 	// link with a queue is cut by its queue, within a second.
@@ -561,7 +584,7 @@ func (c *Controller) decide(at time.Duration) {
 	}
 	// Nobody speaking at a speaker's pace, comfort noise alone, says nothing of what the link would carry,
 	// and every voice heard is at the channel's bitrate whatever the budget: a minute of quiet lifted it.
-	if queue > cleanQueue || voices == 0 {
+	if queue > cleanQueue || speaking == 0 {
 		c.clean = false
 		return
 	}

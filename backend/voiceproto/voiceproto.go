@@ -16,6 +16,8 @@
 // into a reason a person can act on rather than a refusal for malformed input.
 package voiceproto
 
+import "time"
+
 // MaxOffer is the largest SDP offer the SFU accepts, in bytes. The worker's offer grows by about 500 bytes
 // a slot: with ListenerSlots it measured 10,087 bytes on Pion v4.2.26 (M36a), and this is that and a third.
 // Op 4 carries it over the gateway from M33, whose inbound frame is 24 KiB: JSON escapes each line's CRLF
@@ -35,6 +37,13 @@ const (
 // bits a second: speech stays good at it, and it bounds what one listener can do to a room. Nothing a
 // listener reports drops a voice; at the floor, the slow listener's own link is what loses.
 const SendFloor = 32_000
+
+// VoicesHold is how long after a voice last spoke it still counts among the voices a listener's budget is
+// shared over (M36a). The SFU divides a budget by those voices, and the listener's controller counts them
+// the same way to say what each voice reaches it at and to judge when its budget is lifted: counted over the
+// last second, the voices of the moment, a conversation's pauses left each voice at the channel's bitrate
+// in most seconds, and the listener's status silent while the room was lowered for it.
+const VoicesHold = 5 * time.Second
 
 // MaxRoomLoss is the most loss the SFU passes a sender to size its FEC for, from the listeners' own links
 // (M36a): M31's bound on what a caller's own uplink may ask.

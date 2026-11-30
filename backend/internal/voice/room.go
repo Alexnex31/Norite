@@ -45,9 +45,10 @@ type room struct {
 const selectEvery = 100 * time.Millisecond
 
 // voicesHold is how long after a source last spoke it still counts among the voices a listener's budget is
-// shared over (M36a). Counted from the speaking list alone, every pause between two sentences raised the
-// room's ceiling and the next sentence cut it again, past the slow link first.
-const voicesHold = 5 * time.Second
+// shared over (M36a), the listener's controller's count too. Counted from the speaking list alone, every
+// pause between two sentences raised the room's ceiling and the next sentence cut it again, past the slow
+// link first.
+const voicesHold = voiceproto.VoicesHold
 
 // incumbency is how much louder than a slot's current sender somebody must be to take it, so two voices
 // near the boundary do not trade the slot back and forth.

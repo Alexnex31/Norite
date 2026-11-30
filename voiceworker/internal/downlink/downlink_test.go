@@ -34,7 +34,12 @@ type sim struct {
 	ignore   bool    // the SFU never lowers anybody: the call without the controller
 	vbr      float64 // the share of its ceiling a sender's frame takes, 1 when zero: Opus's VBR
 	starved  int     // a slot, counted from 1, that loses nine packets in ten before the queue: 0 for none
+	turns    bool    // each speaker talks in sentences of 1 to 3 s with pauses of 0.5 to 2 s, as people do
 	rng      *rand.Rand
+
+	// talks is whether each speaker is in a sentence, until turnEnds, while turns is set.
+	talks    [Slots]bool
+	turnEnds [Slots]time.Duration
 
 	// ceiling is what the senders send at, which follows the budget after sfuLag.
 	ceiling int
@@ -108,7 +113,7 @@ func (s *sim) run(d time.Duration) {
 		// In an order of the frame's own, as the SFU's senders' goroutines write: in one order every frame, a
 		// full queue dropped the last slot's every packet, which no link does.
 		for _, slot := range s.rng.Perm(s.speakers) {
-			if !s.silent {
+			if !s.silent && s.talking(slot) {
 				s.send(slot)
 			}
 		}
@@ -129,6 +134,23 @@ func (s *sim) run(d time.Duration) {
 			}
 		}
 	}
+}
+
+// talking is whether slot's speaker is in a sentence now. A pause sends nothing, as DTX's short packets are
+// never sent (M29).
+func (s *sim) talking(slot int) bool {
+	if !s.turns {
+		return true
+	}
+	if s.at >= s.turnEnds[slot] {
+		s.talks[slot] = !s.talks[slot]
+		lo, span := 500*time.Millisecond, 1500*time.Millisecond
+		if s.talks[slot] {
+			lo, span = time.Second, 2*time.Second
+		}
+		s.turnEnds[slot] = s.at + lo + time.Duration(s.rng.Int64N(int64(span)))
+	}
+	return s.talks[slot]
 }
 
 func (s *sim) send(slot int) {
@@ -504,6 +526,40 @@ func TestTheBudgetIsLiftedOnceEveryVoiceIsBack(t *testing.T) {
 	if r := s.report(); r.Budget != 0 || r.Limited || r.PerVoice != bitrate {
 		t.Fatalf("thirty seconds on an open link: %+v", r)
 	}
+}
+
+// People pause. Four speak in sentences, so that in any second two or three of them are speaking and
+// sometimes all four, over a downlink that carries three fifths of what four send at the channel's bitrate.
+// The SFU shares the budget over every voice that spoke in VoicesHold, and the status says what each voice
+// reaches the listener at from the same count. Counted over the last second, the voices of the moment, the
+// budget left each a voice at the channel's bitrate in most seconds: the listener's status said nothing, or
+// 43 kbps a voice at the floor, while the room was lowered for it to 32. Seen in M36a's revised pass; the
+// model's speakers never paused. Measured over 20 seeds: 0.1% to 2.7% lost over the 45 s limited.
+func TestTheStatusCountsTheVoicesTheSFUShares(t *testing.T) {
+	seeds(t, 20, func(t *testing.T, seed uint64) {
+		s := newSim(t, 4, seed)
+		s.turns = true
+		s.rate = 0.6 * 4 * (bitrate/400 + headers) * 8 * 50
+		s.run(15 * time.Second)
+		if s.report().Budget == 0 {
+			t.Fatal("no budget on a link that carries three fifths of four")
+		}
+		s.take()
+		for end := s.at + 45*time.Second; s.at < end; {
+			s.run(frame)
+			r := s.report()
+			if r.Budget == 0 {
+				continue
+			}
+			if want := ceilingFor(r.Budget, 4); r.PerVoice != want || r.Limited != (want < bitrate) {
+				t.Fatalf("%v: the status says %d a voice, limited %v, where the SFU asks %d", s.at, r.PerVoice,
+					r.Limited, want)
+			}
+		}
+		if loss := s.take(); loss >= 0.05 {
+			t.Fatalf("over 45 s limited the link lost %.2f%%", 100*loss)
+		}
+	})
 }
 
 // Without the numbers nothing is measured and nothing adapts; without the send times, loss alone still cuts.
