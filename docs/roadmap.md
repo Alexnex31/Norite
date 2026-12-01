@@ -4307,6 +4307,13 @@ does not appear to disagree with them.
   single process held every call. With several API replicas that is one replica deleting the others'
   calls, so the rows gain the replica that holds them and each sweeps its own, and a re-check is each
   replica's for the calls it holds, which it already is.
+
+  **From Phase E's `/code-review`:** a join replaces its device's older calls by reading the device's
+  `voice_states` rows, and what the process holds from its own books. An older join on another replica
+  that records its row after that read is in neither, so with several replicas one device can end with
+  two calls. A single process cannot, since its books hold every call. Serializing a device's joins across
+  replicas closes it, an advisory lock keyed by account and device for instance; what the lock spans, a
+  provision being a network round trip, is this milestone's to measure.
 - **M113 — CloudNativePG plus backups**: the Postgres operator in-cluster, with backup and
   point-in-time recovery on **CSI volume snapshots** rather than an object store.
 
