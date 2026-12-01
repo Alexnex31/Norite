@@ -304,7 +304,8 @@ func TestAFailedJoinSaysWhy(t *testing.T) {
 // What is not an id is a usage error, before anything is attached to.
 func TestArgumentsAreCheckedFirst(t *testing.T) {
 	for _, args := range [][]string{{"join"}, {"join", "general"}, {"join", "12", "34"}, {"join", "-1"},
-		{"join", "123456789012345678901"}, {"leave", "now"}, {"status", "x"}} {
+		{"join", "123456789012345678901"}, {"join", "0123"}, {"join", "0"}, {"join", "9223372036854775808"},
+		{"leave", "now"}, {"status", "x"}} {
 		r := norite(t, nil, false, args...)
 		var usage *clierr.UsageError
 		require.True(t, errors.As(r.err, &usage), "%v: %v", args, r.err)
