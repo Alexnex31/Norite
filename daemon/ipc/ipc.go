@@ -233,7 +233,15 @@ type Ready struct {
 	// Guilds are the summaries the daemon holds from its gateway connection, for the sign-in Account names:
 	// empty before the gateway's own READY, and for a daemon nobody is signed in to. Never null.
 	Guilds []GuildSummary `json:"guilds"`
+	// Features is what the instance runs of the parts an operator may turn off, as its gateway's HELLO said
+	// for the sign-in Account names (M37): FeatureVoice when it runs voice. Null while nothing has been heard,
+	// which a client draws as off and joins as on (VoiceShown). The daemon passes on only the members it
+	// knows.
+	Features []string `json:"features"`
 }
+
+// FeatureVoice is the instance running a voice server, gatewayproto.FeatureVoice as the socket says it.
+const FeatureVoice = gatewayproto.FeatureVoice
 
 // Account is the signed-in account, as the daemon's credential names it.
 type Account struct {

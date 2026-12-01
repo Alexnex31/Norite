@@ -57,7 +57,7 @@ func TestTheVoiceRequestsAnswerAStatus(t *testing.T) {
 	var st ipc.VoiceStatus
 	require.NoError(t, json.Unmarshal(resp.Body, &st))
 	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle,
-		Unavailable: "voice calls arrive in a later version of Norite", LocalMutes: []string{},
+		Unavailable: "voice calls arrive in a later version of Norite", InstanceVoice: ipc.VoiceInstanceUnknown, LocalMutes: []string{},
 		Speaking: []string{}}, st)
 
 	resp = l.Do(context.Background(), ipc.Request{Method: http.MethodPost, Path: ipc.PathVoiceLeave})
@@ -328,7 +328,7 @@ func TestASignInThatEndsEndsTheCallWithNoGateway(t *testing.T) {
 	require.NoError(t, store.Clear()) // `norite logout`
 	src.Reload()
 	require.Eventually(t, func() bool { return !calls.Busy() }, 5*time.Second, 5*time.Millisecond)
-	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "the sign-in ended", Available: true,
+	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "the sign-in ended", Available: true, InstanceVoice: ipc.VoiceInstanceUnknown,
 		LocalMutes: []string{}, Speaking: []string{}}, calls.Status())
 }
 

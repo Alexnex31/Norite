@@ -46,6 +46,7 @@ package state
 import (
 	"container/list"
 	"encoding/json"
+	"slices"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -123,6 +124,11 @@ type State struct {
 	// whatever the number of channels — which an instance, not the daemon, decides.
 	recency *list.List
 	bytes   int
+	// features is what the instance said it runs in the last HELLO for the sign-in featuresGen (M37), the
+	// members this daemon knows; nil before any. A HELLO precedes the session's Begin, so Begin keeps it,
+	// and End forgets it with the rest.
+	features    []string
+	featuresGen uint64
 }
 
 type buffer struct {
@@ -170,6 +176,28 @@ func (s *State) End() {
 	s.user = nil
 	s.guilds = map[string]Guild{}
 	s.dropMessagesLocked()
+	s.features, s.featuresGen = nil, 0
+}
+
+// SetFeatures keeps what a HELLO for the sign-in generation said the instance runs, and reports whether it
+// changed what was kept for that sign-in.
+func (s *State) SetFeatures(generation uint64, features []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := s.featuresGen == generation && s.features != nil && !slices.Equal(s.features, features)
+	s.features, s.featuresGen = slices.Clone(features), generation
+	return changed
+}
+
+// Features is what the instance said it runs, for the sign-in generation: nil when nothing was said for
+// it.
+func (s *State) Features(generation uint64) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.featuresGen != generation {
+		return nil
+	}
+	return slices.Clone(s.features)
 }
 
 // Dispatch applies one event.

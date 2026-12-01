@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/Alexnex31/Norite/backend/gatewayproto"
 	"github.com/Alexnex31/Norite/daemon/internal/hotkey"
 	"github.com/Alexnex31/Norite/daemon/ipc"
 	"github.com/Alexnex31/Norite/daemon/statefile"
@@ -107,6 +108,8 @@ type Voice struct {
 	closed  bool
 	// prefs is what the person has set for their calls (M34), under mu.
 	prefs prefs
+	// instance is what the instance said of its voice server (M37), under mu.
+	instance instanceSaid
 	// started is a test's, run once a call's worker is started and before its join is sent; nil otherwise.
 	started func()
 
@@ -155,6 +158,40 @@ func (p prefs) live() prefs {
 		return p
 	}
 }
+
+// instanceSaid is what the instance said of its voice server in its gateway's last HELLO (M37), for the
+// sign-in whose Ended is ended: it holds while that sign-in does, like prefs, and an instance that said
+// nothing (a server older than M37) said neither.
+type instanceSaid struct {
+	said  bool
+	voice bool
+	ended <-chan struct{}
+}
+
+// word is VoiceStatus.InstanceVoice for it.
+func (i instanceSaid) word() string {
+	if !i.said {
+		return ipc.VoiceInstanceUnknown
+	}
+	select {
+	case <-i.ended:
+		return ipc.VoiceInstanceUnknown
+	default:
+	}
+	if i.voice {
+		return ipc.VoiceInstanceOn
+	}
+	return ipc.VoiceInstanceOff
+}
+
+// offFor is whether the instance said, for the sign-in whose Ended is ended, that it runs no voice server.
+func (i instanceSaid) offFor(ended <-chan struct{}) bool {
+	return i.ended == ended && i.word() == ipc.VoiceInstanceOff
+}
+
+// noVoiceServer is what a join refused because the instance runs no voice server says, the daemon's
+// refusal or the instance's: one sentence for one fact.
+var noVoiceServer = refusalWords(gatewayproto.VoiceDisabled)
 
 // SignIn is the sign-in a call is joined under: the account, and a channel closed once that sign-in is
 // over, signed out, refused or replaced by another (session.Source.Ended). The call ends with it, M19's rule
@@ -257,6 +294,10 @@ func (v *Voice) Status() ipc.VoiceStatus {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	out := v.status
+	out.InstanceVoice = v.instance.word()
+	if out.InstanceVoice == ipc.VoiceInstanceOff && out.Available {
+		out.Available, out.Unavailable = false, noVoiceServer
+	}
 	p := v.prefs.live()
 	out.Self, out.LocalMutes = p.self, sortedKeys(p.mutes)
 	out.Speaking = slices.Clone(out.Speaking)
@@ -608,6 +649,29 @@ func (v *Voice) keyEvents(c *call, gen int) hotkey.Events {
 	}
 }
 
+// Instance takes what the instance said it runs in a HELLO for the sign-in whose Ended is ended (M37):
+// the members of HELLO's features this daemon knows, nil when it said nothing. Called from the gateway's
+// read loop, so what it changes is told from a goroutine of its own. A call being joined again is given up
+// once the instance says it runs no voice server (M37's D9): it is a call that cannot exist, and no attempt
+// is spent on it.
+func (v *Voice) Instance(features []string, ended <-chan struct{}) {
+	v.mu.Lock()
+	v.instance = instanceSaid{said: features != nil, voice: slices.Contains(features, ipc.FeatureVoice),
+		ended: ended}
+	r := v.pending
+	if v.instance.word() != ipc.VoiceInstanceOff {
+		r = nil
+	}
+	v.mu.Unlock()
+	go func() {
+		if r != nil {
+			v.giveUp(r, noVoiceServer)
+			return
+		}
+		v.publish()
+	}()
+}
+
 // Busy is a call joined or joining, or one to be joined again (M36): no moment for the updater to restart
 // the daemon (M24).
 func (v *Voice) Busy() bool {
@@ -672,6 +736,14 @@ func (v *Voice) join(ctx context.Context, channel string, req ipc.VoiceJoinReque
 			Pending: true}
 	case err != nil:
 		return v.Status(), &Refusal{Msg: "nobody is signed in to this daemon; sign in with `norite login`"}
+	}
+	// The instance said it runs no voice server (M37's D8): refused here, as op 4 would refuse it, before a
+	// worker starts or an offer is made for a call that cannot exist.
+	v.mu.Lock()
+	off := v.instance.offFor(signIn.Ended)
+	v.mu.Unlock()
+	if off {
+		return v.Status(), &Refusal{Msg: noVoiceServer, Final: true}
 	}
 
 	if rj == nil && beforeJoinTurn != nil {

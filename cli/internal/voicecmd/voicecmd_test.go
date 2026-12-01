@@ -49,7 +49,12 @@ func (f *fakeDaemon) Do(_ context.Context, method, path string, body any) (ipc.R
 	if path == ipc.PathVoiceLeave {
 		f.status = ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "left", Available: f.status.Available}
 	}
-	answer, _ := json.Marshal(f.status)
+	// The daemon always says what the instance said of voice (M37), unknown until it has.
+	st := f.status
+	if st.InstanceVoice == "" {
+		st.InstanceVoice = ipc.VoiceInstanceUnknown
+	}
+	answer, _ := json.Marshal(st)
 	return ipc.Result{Status: 200, Body: answer}, nil
 }
 
@@ -342,7 +347,7 @@ func TestTheTextSaysHowTheCallStands(t *testing.T) {
 
 // The devices are in --json as the contract has them (rule 15).
 func TestTheDevicesAreInTheJSON(t *testing.T) {
-	d := &fakeDaemon{status: ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "42", Available: true,
+	d := &fakeDaemon{status: ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "42", Available: true, InstanceVoice: ipc.VoiceInstanceOn,
 		Microphone: &ipc.VoiceDevice{State: ipc.VoiceDeviceAsking},
 		Speakers:   &ipc.VoiceDevice{State: ipc.VoiceDeviceFailed, Reason: "it opened and delivers no audio"},
 		Rights:     &ipc.VoiceRights{Send: false, Hear: true}, LocalMutes: []string{}, Speaking: []string{}}}

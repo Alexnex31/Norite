@@ -183,7 +183,7 @@ func TestTheEndOfTheSignInEndsTheCall(t *testing.T) {
 	require.Eventually(t, v.Busy, 5*time.Second, 5*time.Millisecond)
 	close(ended)
 	require.Eventually(t, func() bool { return !v.Busy() }, 5*time.Second, 5*time.Millisecond)
-	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "the sign-in ended", Available: true, LocalMutes: []string{}, Speaking: []string{}}, v.Status())
+	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "the sign-in ended", Available: true, InstanceVoice: ipc.VoiceInstanceUnknown, LocalMutes: []string{}, Speaking: []string{}}, v.Status())
 }
 
 // The join's settings reach the worker in its JOIN, each switch where the request put it (M30).
@@ -233,7 +233,7 @@ func TestALeaveWhileTheWorkerStartsIsNoCrash(t *testing.T) {
 		5*time.Second, 10*time.Millisecond, "%s", log.String())
 	require.NotContains(t, log.String(), "crashed")
 	require.NotContains(t, log.String(), `"level":"warn"`)
-	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "left", Available: true, LocalMutes: []string{}, Speaking: []string{}}, v.Status())
+	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Reason: "left", Available: true, InstanceVoice: ipc.VoiceInstanceUnknown, LocalMutes: []string{}, Speaking: []string{}}, v.Status())
 }
 
 // The leave a sign-in's end starts is that call's: by the time it runs, a join under the next sign-in may
@@ -250,7 +250,7 @@ func TestTheEndOfASignInLeavesOnlyItsOwnCall(t *testing.T) {
 	v.mu.Unlock()
 	v.leave(ended, "the sign-in ended")
 	require.True(t, v.Busy())
-	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "2", Available: true, LocalMutes: []string{}, Speaking: []string{}}, v.Status())
+	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "2", Available: true, InstanceVoice: ipc.VoiceInstanceUnknown, LocalMutes: []string{}, Speaking: []string{}}, v.Status())
 }
 
 // routelessServer refuses the route at once, so a join fails before any worker is started.

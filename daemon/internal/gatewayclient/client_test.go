@@ -495,6 +495,58 @@ func TestHellosClockIsSampledBeforeTheTokenIsChosen(t *testing.T) {
 	assert.True(t, strings.HasSuffix(last, "observe,current"), "order was %s", last)
 }
 
+// HELLO's features reach the daemon as the members it knows, with the sign-in the connection is for (M37):
+// a member it does not know is dropped and the HELLO kept, a repeated one is one, and an instance that said
+// nothing is told apart from one that runs nothing.
+func TestHelloSaysWhatTheInstanceRuns(t *testing.T) {
+	type said struct {
+		generation uint64
+		features   []string
+	}
+	heard := make(chan said, 8)
+	h := start(t, func(o *Options) {
+		o.Hello = func(generation uint64, features []string) { heard <- said{generation, features} }
+	})
+	next := func() said {
+		t.Helper()
+		select {
+		case s := <-heard:
+			return s
+		case <-time.After(5 * time.Second):
+			t.Fatal("the daemon was not told what HELLO said")
+			return said{}
+		}
+	}
+	c := h.g.next()
+	c.hello(time.Now(), gatewayproto.DevVersion, time.Minute)
+	c.expect(gatewayproto.OpIdentify)
+	assert.Equal(t, said{1, []string{gatewayproto.FeatureVoice}}, next())
+
+	// Written raw: the fake holds what it sends to the contract, whose enum refuses a later member, which is
+	// the point.
+	for _, tc := range []struct {
+		features string
+		want     []string
+	}{
+		{`["voice","video","voice"]`, []string{gatewayproto.FeatureVoice}},
+		{`["video"]`, []string{}},
+		{`[]`, []string{}},
+		{``, nil},
+	} {
+		c.closeWith(websocket.StatusCode(gatewayproto.CloseUnknownError), "")
+		c = h.g.next()
+		field := ""
+		if tc.features != "" {
+			field = `,"features":` + tc.features
+		}
+		frame := `{"op":10,"d":{"heartbeat_interval":60000,"server_time":"` + time.Now().UTC().Format(time.RFC3339Nano) +
+			`","version":"dev"` + field + `},"s":null,"t":null}`
+		require.NoError(t, c.ws.Write(context.Background(), websocket.MessageText, []byte(frame)))
+		c.expect(gatewayproto.OpIdentify)
+		assert.Equal(t, said{1, tc.want}, next(), "features %s", tc.features)
+	}
+}
+
 // ---------- staying connected ----------
 
 func TestADroppedConnectionIsResumedFromTheLastSequence(t *testing.T) {

@@ -321,6 +321,12 @@ func Run(ctx context.Context, opts Options) error {
 				NewSession: voiceGateway.SessionLost,
 				Resumed:    voiceGateway.Resumed,
 				Online:     calls.Online,
+				// What the instance runs (M37): the socket's Ready says it, and a call is refused locally
+				// while the instance says it runs no voice server.
+				Hello: func(generation uint64, features []string) {
+					server.Hello(generation, features)
+					calls.Instance(features, src.Ended(generation))
+				},
 			})
 			// Before anything runs: the voice signaler reads it from the join's goroutine.
 			voiceGateway.Link = gw

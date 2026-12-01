@@ -210,6 +210,15 @@ func (v *Voice) rejoinLoop(r *rejoin) {
 		if err != nil {
 			continue
 		}
+		// An instance that came back without voice is a call that cannot exist: given up without spending an
+		// attempt (M37's D9). Its HELLO usually gave it up already (Instance); this covers a rejoin made after.
+		v.mu.Lock()
+		off := v.instance.offFor(signIn.Ended)
+		v.mu.Unlock()
+		if off {
+			v.giveUp(r, noVoiceServer)
+			return
+		}
 		if attempts >= ipc.MaxVoiceRejoins {
 			v.giveUp(r, fmt.Sprintf("the call was lost, and joining it again failed %d times", attempts))
 			return
