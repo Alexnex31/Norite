@@ -428,13 +428,14 @@ func TestAMutedMemberCannotEditAroundTheMute(t *testing.T) {
 		"a muted member may still remove their own message")
 }
 
-// TestOnlyATextChannelAcceptsAMessage is the audit's second finding.
+// TestOnlyATextOrVoiceChannelAcceptsAMessage is the audit's second finding, widened at M37.
 //
 // guildauth refuses a channel belonging to no guild and says nothing about the rest of the vocabulary, so
 // before ChannelGuildText a member could post into a category — somewhere no client renders, which makes
 // it invisible to moderation while the API keeps serving it. Reading and deleting stay open on every type
-// so that anything already stored remains reachable and removable.
-func TestOnlyATextChannelAcceptsAMessage(t *testing.T) {
+// so that anything already stored remains reachable and removable. A voice channel's text is accepted
+// since M37, and TestAVoiceChannelHoldsItsOwnText covers it.
+func TestOnlyATextOrVoiceChannelAcceptsAMessage(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
@@ -443,7 +444,6 @@ func TestOnlyATextChannelAcceptsAMessage(t *testing.T) {
 		name string
 		typ  int16
 	}{
-		{"GUILD_VOICE", 2},
 		{"GUILD_CATEGORY", 4},
 		{"GUILD_ANNOUNCEMENT", 5},
 		{"GUILD_STAGE_VOICE", 6},
@@ -466,11 +466,41 @@ func TestOnlyATextChannelAcceptsAMessage(t *testing.T) {
 		require.Nil(t, last, "%s must not have advanced its unread pointer", tc.name)
 	}
 
-	// The one type that does, so the test fails if the check is inverted rather than merely present.
+	// A type that does, so the test fails if the check is inverted rather than merely present.
 	_, err := f.svc.Send(f.ctx, actorOf(f.member), SendInput{
 		ChannelID: f.channelID, Content: "a text channel still works",
 	})
 	require.NoError(t, err)
+}
+
+// TestAVoiceChannelHoldsItsOwnText: a voice channel has its text in it (M37), sent, listed, edited and
+// deleted as in a text channel, under the same three message bits and no voice bit, so that on an
+// instance without voice the channel degrades to exactly that text.
+func TestAVoiceChannelHoldsItsOwnText(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	id := f.newChannel(t, "lounge", ChannelGuildVoice)
+
+	msg, err := f.svc.Send(f.ctx, actorOf(f.member), SendInput{ChannelID: id, Content: "in the call's chat"})
+	require.NoError(t, err, "a voice channel's text accepts a message")
+
+	page, err := f.svc.List(f.ctx, actorOf(f.member), ListInput{ChannelID: id, Limit: 50})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, msg.ID, page[0].ID)
+
+	var last *int64
+	require.NoError(t, f.pool.QueryRow(f.ctx,
+		`SELECT last_message_id FROM channels WHERE id = $1`, int64(id)).Scan(&last))
+	require.NotNil(t, last)
+	require.Equal(t, int64(msg.ID), *last, "the voice channel's unread pointer follows its text")
+
+	edited, err := f.svc.Update(f.ctx, actorOf(f.member), UpdateInput{ChannelID: id, MessageID: msg.ID,
+		Content: "edited in the call's chat"})
+	require.NoError(t, err)
+	require.Equal(t, "edited in the call's chat", edited.Content)
+	require.NoError(t, f.svc.Delete(f.ctx, actorOf(f.member), id, msg.ID))
 }
 
 // TestTheChannelPointerNeverMovesBackwards is what replaced the channel row lock.

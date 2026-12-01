@@ -597,22 +597,24 @@ func TestTheAppliedTagShapeAgreesAcrossPackages(t *testing.T) {
 		"tags.AppliedTag and messages.AppliedTag are one wire shape served by two endpoints")
 }
 
-// TestTheTextChannelTypeAgreesAcrossPackages pins the second value written in two places.
+// TestTheMessageChannelTypesAgreeAcrossPackages pins the second values written in two places.
 //
-// `messages.ChannelGuildText` decides which channels accept a message; `guilds.ChannelGuildText` is the
-// vocabulary the contract and the channel-creation path use. Neither package may import the other, for
-// the reason the audit verb above is a literal, so the value is duplicated and this is what stops it
-// drifting.
+// `messages.ChannelGuildText` and `messages.ChannelGuildVoice` decide which channels accept a message;
+// `guilds`' constants are the vocabulary the contract and the channel-creation path use. Neither package
+// may import the other, for the reason the audit verb above is a literal, so the values are duplicated and
+// this is what stops them drifting.
 //
 // Getting it wrong is silent in the dangerous direction. If `guilds` ever renumbers the vocabulary — the
-// hazard its own comment warns about for permission bits — a stale 0 here would either refuse every text
-// channel, which is loud, or start accepting whichever type took position 0, which is not.
-func TestTheTextChannelTypeAgreesAcrossPackages(t *testing.T) {
+// hazard its own comment warns about for permission bits — a stale value here would either refuse every
+// text or voice channel, which is loud, or start accepting whichever type took its position, which is not.
+func TestTheMessageChannelTypesAgreeAcrossPackages(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(t, guilds.ChannelGuildText, messages.ChannelGuildText,
 		"messages gates sending on its own copy of the text channel type; if the two disagree, sending "+
 			"is either refused everywhere or allowed into a channel type no client renders")
+	require.Equal(t, guilds.ChannelGuildVoice, messages.ChannelGuildVoice,
+		"messages accepts a voice channel's text by its own copy of the voice channel type (M37)")
 }
 
 // TestTheMessageAuditVerbsAreNotGuildAuditVerbs is the third cross-package pin and the first that asserts
