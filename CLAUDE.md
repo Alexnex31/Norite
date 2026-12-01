@@ -762,7 +762,8 @@ should be fixed, not tolerated:
   from the README rather than inside it, with `docs/trying-the-alpha-on-windows.md` for joining from a
   Windows PC. They are the alpha's guides, not self-hosting documentation, which is M96's and replaces
   them. Their commands are ones a stranger will paste, so a change to a flag, a default or a config key
-  they name is a reason to walk them again.
+  they name is a reason to walk them again. They hold the commands and keep details after them; how a
+  feature works, such as calls in `docs/voice-calls.md`, has a document of its own.
 - `docs/adr/` — **why the contested calls went the way they did.** Superseded ADRs stay, marked as such in
   both directions. `SECURITY.md` covers vulnerability-reporting process, not architecture.
 - **The `CLAUDE.md` beside the code** — **the conventions each milestone settled**, in the module they

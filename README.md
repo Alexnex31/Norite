@@ -375,6 +375,7 @@ WebAssembly beside the codec. It is the one binary where cgo is permitted, and i
   condition that would reopen it.
 - [`docs/trying-the-alpha.md`](docs/trying-the-alpha.md) — running an instance and joining it from other
   machines, with [a guide for Windows](docs/trying-the-alpha-on-windows.md).
+- [`docs/voice-calls.md`](docs/voice-calls.md) — using calls, what they need, and how they work.
 - [`CLAUDE.md`](CLAUDE.md) — a fast-loading project summary and the non-negotiable engineering rules, for
   human contributors and AI coding agents alike, with a `CLAUDE.md` beside each module holding the
   conventions its milestones settled.

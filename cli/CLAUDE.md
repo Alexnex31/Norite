@@ -167,8 +167,8 @@ And on the first run, from the `easier-setup` branch:
   client a PATCH behind fails every request against a daemon carrying it. The release carrying them is
   `v0.2.0`, and until it no PATCH is cut from `main`: one comes from a branch off the last tag (ADR 0033
   §3). **Until `v0.2.0` exists, the installers' account step fails**: they install the newest release,
-  which has no `norite setup`. Accepted by the author rather than worked around, and both alpha guides say
-  so and give the way round, a checkout's build or setup's steps by hand.
+  which has no `norite setup`. Accepted by the author rather than worked around; the alpha guides are
+  written for `v0.2.0`, which the author cuts as Phase E ends, and say nothing of the gap.
 - **A link's instance is confirmed before anything is sent there**, since it decides where a password
   goes. Signing a machine in to another instance than the one stored is asked, default no. A link that
   writes the stored instance, or `--instance`, another way (a final dot, `:443`) is that instance, and
