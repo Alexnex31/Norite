@@ -101,6 +101,8 @@ func Command() *cli.Command {
 				Usage: "the `URL` users reach this instance on; reset links are built from it",
 			},
 
+			&cli.BoolFlag{Name: "voice", Usage: "run voice calls (UDP 3479 and 3478, TCP 3478); --voice=false " +
+				"turns them off"},
 			&cli.BoolFlag{Name: "smtp", Usage: "send email through an SMTP relay (password reset needs one)"},
 			&cli.StringFlag{Name: "smtp-host", Usage: "SMTP relay `HOST`"},
 			&cli.StringFlag{Name: "smtp-port", Usage: "SMTP relay `PORT` (default 587, the submission port)"},
@@ -173,6 +175,10 @@ func Command() *cli.Command {
 			if cmd.IsSet("smtp") {
 				v := cmd.Bool("smtp")
 				opts.SMTP = &v
+			}
+			if cmd.IsSet("voice") {
+				v := cmd.Bool("voice")
+				opts.Voice = &v
 			}
 
 			return Run(opts, os.Stdin, cmd.Writer)

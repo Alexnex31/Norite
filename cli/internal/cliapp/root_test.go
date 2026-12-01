@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -384,4 +385,19 @@ func TestTheClientNeedsATerminal(t *testing.T) {
 	// accepted --channel and did nothing with it.
 	_, _, err = runArgs(t, "guild", "list", "--channel", "5")
 	require.ErrorAs(t, err, &usage, "a verb refuses --channel")
+}
+
+// --voice=false reaches the file through the command tree, which the wizard's own tests skip (M37's D17).
+func TestInitWritesVoiceOffFromItsFlag(t *testing.T) {
+	for flag, want := range map[string]string{"--voice=false": "enabled = false", "--voice": "enabled = true"} {
+		path := filepath.Join(t.TempDir(), "instance.toml")
+		_, _, err := runArgs(t, "instance", "init", "--non-interactive", "--output", path,
+			"--database-url", "postgres://localhost/norite", flag)
+		require.NoError(t, err, flag)
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		voice := string(body)[strings.Index(string(body), "[voice]"):]
+		voice = voice[:strings.Index(voice, "[smtp]")]
+		assert.Contains(t, voice, "\n"+want+"\n", flag)
+	}
 }

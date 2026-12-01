@@ -82,8 +82,9 @@ func TestNonInteractiveRunWritesAConfig(t *testing.T) {
 // Quick-start asks only what has no safe default, and says so rather than leaving the rest invisible.
 func TestQuickStartAsksOnlyTheEssentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "instance.toml")
-	// host, port, name, user, sslmode, registration — no storage, ACME, env, or listen-address questions.
-	p, out := scripted([]string{"", "", "", "", "", ""}, "s3cret-pw")
+	// host, port, name, user, sslmode, registration, voice — no storage, ACME, env, or listen-address
+	// questions.
+	p, out := scripted([]string{"", "", "", "", "", "", ""}, "s3cret-pw")
 
 	require.NoError(t, run(Options{Output: path}, p))
 
@@ -109,6 +110,7 @@ func TestFullRunAsksAboutEverything(t *testing.T) {
 		"no",     // smtp
 		"no",     // acme
 		"invite", // registration
+		"",       // voice
 	}
 	p, out := scripted(answers, "pw")
 
@@ -145,6 +147,7 @@ func TestFullRunCollectsSMTPSettings(t *testing.T) {
 		"Norite",               // from name
 		"no",                   // acme
 		"open",
+		"", // voice
 	}
 	p, out := scripted(answers, "db-pw", "relay-pw")
 
@@ -222,6 +225,7 @@ func TestDecliningSMTPLeavesItDisabled(t *testing.T) {
 		"no", // smtp
 		"no", // acme
 		"open",
+		"", // voice
 	}
 	p, _ := scripted(answers, "db-pw")
 
@@ -247,6 +251,7 @@ func TestFullRunCollectsS3Settings(t *testing.T) {
 		"no", // smtp
 		"no", // acme
 		"open",
+		"", // voice
 	}
 	p, _ := scripted(answers, "db-pw", "s3-secret")
 
@@ -396,7 +401,7 @@ func TestInvalidChoiceFromFlagIsRejected(t *testing.T) {
 func TestFlagsSkipTheirPrompts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "instance.toml")
 	// Only the SSL mode and registration questions remain unanswered by flags.
-	p, out := scripted([]string{"", ""}, "pw")
+	p, out := scripted([]string{"", "", ""}, "pw")
 
 	require.NoError(t, run(Options{
 		Output: path,
@@ -420,7 +425,7 @@ func TestFlagsSkipTheirPrompts(t *testing.T) {
 func TestQuickStartWithS3FlagStillCollectsS3Settings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "instance.toml")
 	// database (5 answers, no password prompt because it is supplied), then the S3 questions.
-	answers := []string{"", "", "", "", "", "https://minio.example.com", "eu-west-1", "attachments", "key", "yes", ""}
+	answers := []string{"", "", "", "", "", "https://minio.example.com", "eu-west-1", "attachments", "key", "yes", "", ""}
 	p, _ := scripted(answers, "s3-secret")
 
 	require.NoError(t, run(Options{Output: path, DBPassword: "pw", Storage: storageS3}, p))
@@ -451,7 +456,7 @@ func TestQuickStartWithACMEFlagStillCollectsDomain(t *testing.T) {
 func TestQuickStartWithACMEDisabledAsksNothingExtra(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "instance.toml")
 	disabled := false
-	p, out := scripted([]string{"", "", "", "", "", ""}, "pw")
+	p, out := scripted([]string{"", "", "", "", "", "", ""}, "pw")
 
 	require.NoError(t, run(Options{Output: path, ACME: &disabled}, p))
 	assert.NotContains(t, out.String(), "Public hostname")
@@ -516,7 +521,7 @@ func TestPipedStdinIsFineWhenNonInteractiveIsRequested(t *testing.T) {
 // command it names is renamed.
 func TestTheSummarySaysHowToFinishSettingUpTheInstance(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "instance.toml")
-	p, out := scripted([]string{"", "", "", "", "", ""}, "s3cret-pw")
+	p, out := scripted([]string{"", "", "", "", "", "", ""}, "s3cret-pw")
 
 	require.NoError(t, run(Options{Output: path}, p))
 
@@ -536,7 +541,7 @@ func TestTheSummarySaysHowToFinishSettingUpTheInstance(t *testing.T) {
 // authorizes the account it creates — and it looks in the same default place the backend does.
 func TestANonDefaultConfigPathIsCalledOutForBothSteps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "elsewhere.toml")
-	p, out := scripted([]string{"", "", "", "", "", ""}, "s3cret-pw")
+	p, out := scripted([]string{"", "", "", "", "", "", ""}, "s3cret-pw")
 
 	require.NoError(t, run(Options{Output: path}, p))
 
@@ -581,6 +586,7 @@ func TestFullRunAsksForThePublicBaseURLWithoutSMTP(t *testing.T) {
 		"no", // smtp
 		"no", // acme
 		"open",
+		"", // voice
 	}
 	p, out := scripted(answers, "db-pw")
 
@@ -613,3 +619,43 @@ func TestDecliningSMTPSaysWhatElseItTurnsOff(t *testing.T) {
 	assert.Contains(t, transcript, "already has an account",
 		"and that registration can no longer hide whether an address is taken")
 }
+
+// Quick start asks whether to run voice calls, naming what to open, and the summary says which it is both
+// ways (M37's D16, D18): it decides the operator's firewall, and the file says it as the backend reads it.
+func TestQuickStartAsksAboutVoiceAndTheSummarySaysWhich(t *testing.T) {
+	for _, tc := range []struct {
+		answer  string
+		enabled bool
+		summary string
+	}{
+		{"", true, "  voice:        on (open UDP 3479 and 3478, and TCP 3478)\n"},
+		{"no", false, "  voice:        off (nothing listens for calls; voice channels keep their text)\n"},
+	} {
+		path := filepath.Join(t.TempDir(), "instance.toml")
+		p, out := scripted([]string{"", "", "", "", "", "", tc.answer}, "pw")
+		require.NoError(t, run(Options{Output: path}, p))
+
+		transcript := out.String()
+		assert.Contains(t, transcript, "Calls need UDP 3479 and 3478, and TCP 3478, open to the instance.")
+		assert.Contains(t, transcript, "Run voice calls (yes/no)")
+		assert.Contains(t, transcript, tc.summary)
+		assert.Equal(t, tc.enabled, readBack(t, path)["voice"].(map[string]any)["enabled"], "answer %q", tc.answer)
+	}
+}
+
+// --voice answers the question, and an unattended run without it keeps calls on, the backend's default.
+func TestTheVoiceFlagSkipsItsQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		flag *bool
+		want bool
+	}{{ptr(false), false}, {ptr(true), true}, {nil, true}} {
+		path := filepath.Join(t.TempDir(), "instance.toml")
+		p, out := silent()
+		require.NoError(t, run(Options{NonInteractive: true, Output: path, DatabaseURL: "postgres://localhost/norite",
+			Voice: tc.flag}, p))
+		assert.NotContains(t, out.String(), "Run voice calls")
+		assert.Equal(t, tc.want, readBack(t, path)["voice"].(map[string]any)["enabled"])
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

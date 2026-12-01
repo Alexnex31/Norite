@@ -43,6 +43,8 @@ The instance:
   --port PORT           the port the server listens on (default: 8080)
   --registration MODE   open or invite (default: invite when the URL is https, otherwise open)
   --dir DIR             where instance.toml lives (default: ~/norite-instance)
+  --no-voice            turn voice calls off: nothing listens on UDP 3479 or 3478, or TCP 3478, and
+                        voice channels keep their text (without it, calls need those ports open)
 
 Its database:
   --docker-postgres     start Postgres 16 in Docker for it, with a generated password
@@ -128,6 +130,7 @@ configure() {
 
     set -- instance init -o "$config" --public-base-url "$url" --listen-addr "$listen"
     [ -n "$registration" ] && set -- "$@" --registration "$registration"
+    [ "$voice" = 0 ] && set -- "$@" --voice=false
     if [ "$docker_postgres" = 1 ]; then
         NORITE_DB_PASSWORD=$db_password "$norite" "$@" --non-interactive \
             --db-host 127.0.0.1 --db-port "$pg_port" --db-name norite --db-user norite --db-sslmode disable \
@@ -220,7 +223,7 @@ bootstrap() {
 main() {
     url="" behind_proxy=0 port="" registration="" dir="$HOME/norite-instance"
     docker_postgres=0 pg_port=5432 bin_dir="$HOME/.local/bin" mode_args=""
-    service=1 do_bootstrap=1 admin_username="" admin_email=""
+    service=1 do_bootstrap=1 admin_username="" admin_email="" voice=1
     unit=${NORITE_SERVER_UNIT:-norite-server}
 
     while [ $# -gt 0 ]; do
@@ -230,6 +233,7 @@ main() {
             --port)            [ $# -ge 2 ] || die "--port needs a number"; port=$2; shift ;;
             --registration)    [ $# -ge 2 ] || die "--registration needs open or invite"; registration=$2; shift ;;
             --dir)             [ $# -ge 2 ] || die "--dir needs a directory"; dir=$2; shift ;;
+            --no-voice)        voice=0 ;;
             --docker-postgres) docker_postgres=1 ;;
             --postgres-port)   [ $# -ge 2 ] || die "--postgres-port needs a number"; pg_port=$2; shift ;;
             --version)         [ $# -ge 2 ] || die "--version needs a tag"; mode_args="$mode_args --version $2"; shift ;;
@@ -286,6 +290,7 @@ main() {
     else
         step "Keeping the existing configuration in $config"
         say "Only the programs were updated. Delete that file first to set the instance up from nothing."
+        [ "$voice" = 0 ] && warn "--no-voice changes nothing in an existing configuration: set enabled = false under [voice] in $config"
     fi
 
     running=0
@@ -319,6 +324,12 @@ main() {
     [ -n "$url" ] && say "Instance address: $url"
     say "Configuration:    $config"
     [ "$running" = 1 ] && say "Server log:       journalctl --user -u $unit -f"
+    # What the file says, which a run keeping an existing configuration did not write (M37).
+    if awk '/^\[/ { in_voice = ($0 == "[voice]") } in_voice && /^enabled *= *false/ { off = 1 } END { exit !off }' "$config"; then
+        say "Voice calls:      off; voice channels keep their text"
+    else
+        say "Voice calls:      on; open UDP 3479 and 3478, and TCP 3478, to this machine"
+    fi
     say ""
     say "Check it from another machine:  curl ${url:-INSTANCE-URL}/api/v1/healthz"
     say "Let somebody register:          $norite instance invite create --config $config"

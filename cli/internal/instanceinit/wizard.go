@@ -70,6 +70,10 @@ type Options struct {
 	SMTPFromName    string
 
 	Registration string
+
+	// Voice is --voice: nil asks, quick start included, since it decides what the operator opens in a
+	// firewall (M37).
+	Voice *bool
 }
 
 // Run executes the wizard against the real terminal: gather answers, write the file, print what happened.
@@ -190,6 +194,16 @@ func gather(p *prompter, opts Options) (Document, error) {
 	p.note("%q requires an invite code, which is what a private instance wants.", registrationInvite)
 	doc.RegistrationMode, err = p.askChoice("Registration policy",
 		[]string{registrationOpen, registrationInvite}, opts.Registration, registrationOpen)
+	if err != nil {
+		return Document{}, err
+	}
+
+	// Asked in quick start too (M37): it decides which ports the operator opens, and an operator who
+	// cannot open UDP otherwise finds out from a call that fails.
+	p.section("Voice calls")
+	p.note("Calls need UDP 3479 and 3478, and TCP 3478, open to the instance. Off, nothing listens for them,")
+	p.note("and voice channels keep their text.")
+	doc.VoiceEnabled, err = p.askBool("Run voice calls", opts.Voice, true)
 	if err != nil {
 		return Document{}, err
 	}
@@ -472,6 +486,12 @@ func printSummary(p *prompter, doc Document, path string, full bool) {
 		p.println("  https:        off (terminate TLS in front of this instance)")
 	}
 	p.println("  registration: " + doc.RegistrationMode)
+	// Both ways, since it is the one place an operator reads before opening a firewall (M37).
+	if doc.VoiceEnabled {
+		p.println("  voice:        on (open UDP 3479 and 3478, and TCP 3478)")
+	} else {
+		p.println("  voice:        off (nothing listens for calls; voice channels keep their text)")
+	}
 	// The value itself is never printed (CLAUDE.md rule 8). Saying it exists matters, though: an operator
 	// who does not know the file now holds a credential may copy it somewhere it should not go.
 	p.println("  signing key:  generated (" + strconv.Itoa(signingKeyBytes*8) + "-bit, stored in this file)")

@@ -60,6 +60,8 @@ type Document struct {
 
 	PublicBaseURL string
 
+	VoiceEnabled bool
+
 	SMTPEnabled     bool
 	SMTPHost        string
 	SMTPPort        int
@@ -197,8 +199,9 @@ email = {{ .ACMEEmail | toml }}
 [voice]
 # The SFU, which carries calls' audio, and the TURN server beside it. It needs UDP 3479 and 3478 open,
 # and TCP 3478; see contracts/instance-config.toml for a machine behind NAT, and for TURN over TLS. TURN
-# is offered at [http].public_base_url's host. False turns calls off, and binds nothing.
-enabled = true
+# is offered at [http].public_base_url's host. False turns calls off and binds nothing; voice channels
+# keep their text.
+enabled = {{ .VoiceEnabled }}
 
 [smtp]
 # Outbound email. Off means password reset is unavailable and the instance still runs normally — this is
