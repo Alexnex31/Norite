@@ -199,10 +199,14 @@ func gather(p *prompter, opts Options) (Document, error) {
 	}
 
 	// Asked in quick start too (M37): it decides which ports the operator opens, and an operator who
-	// cannot open UDP otherwise finds out from a call that fails.
-	p.section("Voice calls")
-	p.note("Calls need UDP 3479 and 3478, and TCP 3478, open to the instance. Off, nothing listens for them,")
-	p.note("and voice channels keep their text.")
+	// cannot open UDP otherwise finds out from a call that fails. Its heading and note go with the question:
+	// --voice answers it, and a note about ports above no question reads as if one had been skipped (M37's
+	// manual pass, under install-server.sh --no-voice). The summary says what was chosen either way.
+	if opts.Voice == nil {
+		p.section("Voice calls")
+		p.note("Calls need UDP 3479 and 3478, and TCP 3478, open to the instance. Off, nothing listens for them,")
+		p.note("and voice channels keep their text.")
+	}
 	doc.VoiceEnabled, err = p.askBool("Run voice calls", opts.Voice, true)
 	if err != nil {
 		return Document{}, err

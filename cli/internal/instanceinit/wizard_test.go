@@ -659,3 +659,18 @@ func TestTheVoiceFlagSkipsItsQuestion(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// An interactive run given --voice=false, as install-server.sh --no-voice runs it, prints no voice heading or
+// note above a question it does not ask, and its summary says voice is off (M37's manual pass).
+func TestAnsweredVoiceIsNotIntroduced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "instance.toml")
+	p, out := scripted([]string{"", "", "", "", "", ""}, "pw")
+	require.NoError(t, run(Options{Output: path, Voice: ptr(false)}, p))
+
+	transcript := out.String()
+	assert.Contains(t, transcript, "Registration policy", "the run was interactive")
+	assert.NotContains(t, transcript, "Voice calls\n")
+	assert.NotContains(t, transcript, "Calls need UDP")
+	assert.NotContains(t, transcript, "Run voice calls")
+	assert.Contains(t, transcript, "  voice:        off (nothing listens for calls; voice channels keep their text)\n")
+}
