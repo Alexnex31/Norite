@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Alexnex31/Norite/backend/gatewayproto"
+	"github.com/Alexnex31/Norite/backend/internal/db"
 	"github.com/Alexnex31/Norite/backend/internal/dispatch"
 	"github.com/Alexnex31/Norite/backend/internal/gateway"
 	"github.com/Alexnex31/Norite/backend/internal/guilds"
@@ -65,7 +66,7 @@ func newVoiceFixture(t *testing.T, mutate func(*gateway.Options)) *voiceFixture 
 		TURNURLs: []string{"turn:chat.example.com:3478?transport=udp"}, Logger: zerolog.Nop(),
 	})
 	require.NoError(t, err)
-	require.NoError(t, coord.Sweep(t.Context()))
+	require.NoError(t, db.New(f.api.pool).DeleteAllVoiceStates(t.Context()))
 	t.Cleanup(coord.Close)
 
 	url, gw := customGateway(t, f, func(o *gateway.Options) {

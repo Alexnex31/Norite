@@ -4,11 +4,15 @@
 package main
 
 import (
+	"context"
 	"net"
+	"os"
+	"os/exec"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/pion/stun/v4"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -124,6 +128,65 @@ func TestAVoicePortInUseStopsTheStartBeforeMigrating(t *testing.T) {
 		t.Fatalf("the server neither failed nor exited; output:\n%s", server.output())
 	}
 	assert.False(t, schemaMigrationsTableExists(t, dsn), "the schema was migrated by a start that failed")
+}
+
+// TestAServerWithoutVoiceBindsNothingSaysSoAndForgetsTheLastRunsCalls is M37's done-when on the binary an
+// operator runs: with [voice] off, norite-server binds none of the ports [voice] names, every connection's
+// HELLO lists no feature, and a call the previous run recorded is gone before the instance is ready, which
+// the sweep did only while voice was on until M37.
+func TestAServerWithoutVoiceBindsNothingSaysSoAndForgetsTheLastRunsCalls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping container-backed test in -short mode")
+	}
+	binary := buildServer(t)
+	dsn := startPostgres(t)
+	migrate := exec.Command(binary, "-migrate-only") //nolint:gosec // the binary this test built
+	migrate.Env = append(os.Environ(), "NORITE_DATABASE_URL="+dsn,
+		"NORITE_JWT_SECRET=test-signing-key-of-at-least-32-bytes", "NORITE_VOICE_ENABLED=false")
+	out, err := migrate.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	// A call the previous run left: an account, its guild, a voice channel and the row.
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	for _, stmt := range []string{
+		`INSERT INTO users (id, username, email, display_name) VALUES (1, 'caller', 'caller@example.com', 'caller')`,
+		`INSERT INTO guilds (id, name, owner_id) VALUES (2, 'g', 1)`,
+		`INSERT INTO channels (id, guild_id, name, type, position) VALUES (3, 2, 'lounge', 2, 0)`,
+		`INSERT INTO voice_states (connection_id, guild_id, channel_id, user_id, session_id, device_id)
+		 VALUES (4, 2, 3, 1, 's', 'd')`,
+	} {
+		_, err := conn.Exec(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+
+	addr := reserveLocalAddr(t)
+	media, turnAddr := freeVoicePort(t), freeVoicePort(t)
+	server := startServer(t, binary, addr, dsn,
+		"NORITE_VOICE_MEDIA_LISTEN="+media,
+		"NORITE_VOICE_TURN_LISTEN="+turnAddr,
+	)
+	waitFor(t, 60*time.Second, "/healthz to return 200", func() bool {
+		status, _, err := getHealth("http://" + addr + "/api/v1/healthz")
+		return err == nil && status == 200
+	})
+
+	var rows int
+	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM voice_states`).Scan(&rows))
+	assert.Zero(t, rows, "the previous run's call is still listed; output:\n%s", server.output())
+
+	assert.True(t, udpFree(media), "the media port is held with voice off")
+	assert.True(t, udpFree(turnAddr), "TURN's UDP port is held with voice off")
+	ln, err := net.Listen("tcp4", turnAddr)
+	if assert.NoError(t, err, "TURN's TCP port is held with voice off") {
+		_ = ln.Close()
+	}
+	assert.NotContains(t, server.output(), "voice is on")
+
+	gw := dialGateway(t, "http://"+addr, nil)
+	assert.Equal(t, []string{}, gw.hello().Features, "HELLO says voice is on")
 }
 
 // TestVoiceOffBindsNothing: with [voice] off, the ports it names stay free.
