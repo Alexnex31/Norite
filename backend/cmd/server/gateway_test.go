@@ -231,6 +231,7 @@ func TestARawClientCompletesTheHandshake(t *testing.T) {
 	assert.WithinRange(t, h.ServerTime, before, time.Now().Add(time.Second),
 		"HELLO carries the server's clock, for the client's offset (ADR 0010)")
 	assert.Equal(t, gatewayproto.DevVersion, h.Version)
+	assert.Equal(t, []string{}, h.Features, "an instance with no voice server says an empty list (M37)")
 
 	c.identify(f.ownerToken, "dev")
 	r := c.ready()
@@ -658,6 +659,9 @@ func withoutTopDescription(v any) any {
 func TestTheFrameValidatorRejectsWhatTheContractDoesNot(t *testing.T) {
 	for _, bad := range []string{
 		`{"op":10,"d":{"heartbeat_interval":1,"server_time":"not a time","version":"dev"},"s":null,"t":null}`,
+		`{"op":10,"d":{"heartbeat_interval":1,"server_time":"2026-12-01T00:00:00Z","version":"dev"},"s":null,"t":null}`,
+		`{"op":10,"d":{"heartbeat_interval":1,"server_time":"2026-12-01T00:00:00Z","version":"dev","features":["video"]},"s":null,"t":null}`,
+		`{"op":10,"d":{"heartbeat_interval":1,"server_time":"2026-12-01T00:00:00Z","version":"dev","features":["voice","voice"]},"s":null,"t":null}`,
 		`{"op":11,"d":null,"s":null}`,
 		`{"op":0,"d":{"session_id":"x","user":{},"guilds":[]},"s":1,"t":"READY"}`,
 		`{"op":0,"d":{},"s":1,"t":"MESSAGE_CREATE"}`,

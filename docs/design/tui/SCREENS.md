@@ -211,14 +211,19 @@ again opens the manual; `/` filters.
 - Three metric cards below: **TRANSPORT** (codec, rtt, jitter, loss, route), **PROCESSING** (denoise, aec,
   worker, device), **LEVELS** (in/out meters + ptt hint). One row per metric, values kept short.
 - **CALL LOG** rows at the bottom; then an action row of bordered chips
-  (`C-c m mic off` in `danger`, `C-c d deafen`, `C-c v leave`) + `C-x 3 open #general beside this`.
+  (`C-c m mic off` in `danger`, `C-c d deafen`, `C-c v leave`) + `C-x 3 open standup's text beside this`.
 - Member list header `IN VOICE — 4` groups callers first with `♪` glyphs.
+- A voice channel holds its own text (M37): `C-x 3` opens it beside the call, and `4b` is that text with the
+  call as a strip. On an instance that runs no voice server the channel opens straight to its text, its
+  sidebar row dim and reading `off`, and neither this view nor `4b` exists (README, "An instance that runs no
+  voice server").
 
 ### 4b — In-call strip
 **Purpose** the default while chatting during a call — nothing is hidden.
 **Deviations** exactly one extra row: a 1-row `accent`-bordered strip directly above the composer —
 `♪ standup · 03:41 · ▍kadir lune mira · 28ms · mic off · C-c m · C-c v`. Chat, members, sidebar all
 intact. `C-c V` promotes to `4a`. A system line records `♪ lune joined standup · 09:39` in history.
+The chat is whichever channel is open, the voice channel's own text included (M37).
 
 ---
 

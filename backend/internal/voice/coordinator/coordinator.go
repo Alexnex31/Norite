@@ -183,7 +183,8 @@ type call struct {
 
 type recheckState struct{ again bool }
 
-// New builds a coordinator. It reads nothing until Sweep, which runs once migrations have.
+// New builds a coordinator. It reads nothing until the first join, which follows readiness and so the
+// start's sweep of voice_states (cmd/server).
 func New(opts Options) (*Coordinator, error) {
 	if opts.Pool == nil || opts.SFU == nil || opts.IDs == nil {
 		return nil, errors.New("coordinator: Pool, SFU and IDs are required")
@@ -218,19 +219,9 @@ func New(opts Options) (*Coordinator, error) {
 	return c, nil
 }
 
-// Sweep deletes every voice_states row, before the instance takes its first join: a single process held
-// every call they describe, and none survived its restart. On the flagship's replicas the sweep is per
-// replica (Phase P).
-func (c *Coordinator) Sweep(ctx context.Context) error {
-	if err := c.q.DeleteAllVoiceStates(ctx); err != nil {
-		return fmt.Errorf("coordinator: clearing the voice states of a previous run: %w", err)
-	}
-	return nil
-}
-
 // Close stops taking re-checks and waits for those running.
 //
-// A call still up is left to the SFU's own close, which follows, and its row to the next start's Sweep.
+// A call still up is left to the SFU's own close, which follows, and its row to the next start's sweep.
 func (c *Coordinator) Close() {
 	if c.sub != nil {
 		c.sub.Unsubscribe()

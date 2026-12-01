@@ -16,7 +16,7 @@ software.
 [![CI](https://github.com/Alexnex31/Norite/actions/workflows/ci.yml/badge.svg)](https://github.com/Alexnex31/Norite/actions/workflows/ci.yml)
 [![Status](https://img.shields.io/badge/status-pre--1.0-yellow.svg)](#status)
 [![Release](https://img.shields.io/badge/release-v0.1.2-blue.svg)](https://github.com/Alexnex31/Norite/releases/tag/v0.1.2)
-[![Milestone](https://img.shields.io/badge/milestone-M36a%20of%20M125-lightgrey.svg)](docs/roadmap.md)
+[![Milestone](https://img.shields.io/badge/milestone-M37%20of%20M125-lightgrey.svg)](docs/roadmap.md)
 
 **You can run it and talk on it today.** The first client landed at `M20a`, and with it:
 
@@ -48,8 +48,9 @@ Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invi
 > and word of what your microphone and speakers are doing (`M32`). Since `M34`, `norite voice` mutes and
 > deafens you, and more, since `M35` you talk by voice detection or by a push-to-talk key, and since `M36` a
 > call lost to a crash, a restart or the network comes back by itself, and since `M36a` a call of up to 20
-> hears everyone who speaks, a weak connection lowering everybody's bitrate rather than breaking up. A
-> screen for the call comes later.
+> hears everyone who speaks, a weak connection lowering everybody's bitrate rather than breaking up. Since
+> `M37` an instance can run without calls, its voice channels keeping their text. A screen for the call
+> comes later.
 > The client shows one channel at a time, in plain text, and no third party has reviewed the code. The full
 > scope is multi-year work — [Status](#status) says exactly what exists.
 
@@ -74,7 +75,7 @@ Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invi
 
 ## Status
 
-**Norite is at milestone `M36a` of 125: text chat works end to end, and voice calls have just arrived.**
+**Norite is at milestone `M37` of 125: text chat works end to end, and voice calls have just arrived.**
 
 - **What works today:** accounts with two-factor, guilds with roles and per-channel permissions, real-time
   messages in a terminal client, moderation (audit log, reports, edit history), scripting with `--json`,
@@ -137,6 +138,7 @@ Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invi
 | `M35` | How you are heard — by default your microphone sends only while you speak, so a silent participant sends nothing even while the others talk; or, with `norite voice mode push-to-talk`, only while you hold a key, Ctrl+Shift+Space unless you choose another, which works whatever program is in front: on Windows, on Linux through the desktop's shortcut portal or on X11, and on macOS, with no permission to grant. The key is held only while the call lasts, and `norite voice status` says what became of it |
 | `M36` | A call that comes back by itself — when the daemon crashes or restarts, its voice program crashes, your network drops for a while or the instance restarts, you are back in the call within seconds, muted if you had muted yourself and with the people you had muted still muted; nothing comes back after you left, after a moderator or the instance ended your call, or more than a minute later, so a laptop opened the next morning joins nothing; `norite daemon stop` leaves the call first, and `norite voice status` says when a call was joined again and why. On Windows a crashed daemon is not restarted for you, so the call comes back once you start it within the minute |
 | `M36a` | Everyone in a call is heard — up to 20 people in a call, every one of them heard when they speak, where a call heard three at once before. When somebody's connection cannot carry everyone at once, the whole call is sent at a lower bitrate, never under 32 kbps, rather than anybody going unheard or breaking up, and back to the channel's own within seconds once it can; `norite voice status` says "Your connection is slow: the call reaches you at 40 kbps a voice." while it does. A speaker on a bad network lowers nobody, and a connection that loses a little at random gets more error correction instead. `norite voice streams` still lets you hear fewer, by your own choice |
+| `M37` | Running an instance without calls — `norite instance init` and `install-server.sh --no-voice` set up an instance that listens on no voice port, for a machine that cannot open UDP; its voice channels stay, listed `voice (off)`, and keep their text, which every voice channel now has; `norite voice status` says "This instance runs no voice server: its administrator has turned calls off.", and `norite voice join` says why it cannot, before anything starts. Turning calls back on brings them back as they were |
 
 </details>
 

@@ -89,6 +89,11 @@ type Options struct {
 	// must not block: a voice call lost with the previous session can be joined again on it (M36), which a
 	// join sent from NewSession could not, the connection not yet being live.
 	Online func()
+	// Hello is told what the instance runs of its optional parts (M37), from each HELLO that passed the
+	// version check, with the sign-in the connection is for, from the read loop, so it must not block. The
+	// features are the members this daemon knows, nil when the instance said nothing (a server from before
+	// M37), never one it does not know: a later member is a later feature, never a reason to refuse.
+	Hello func(generation uint64, features []string)
 
 	// The waits between connections. Zero means the defaults; tests shrink them.
 	RetryMin, RetryMax time.Duration
@@ -146,6 +151,7 @@ type Client struct {
 	newSession       func()
 	resumed          func()
 	online           func()
+	hello            func(uint64, []string)
 	// live is the connection while it is established, for SendVoice; nil between connections.
 	live atomic.Pointer[websocket.Conn]
 	log  zerolog.Logger
@@ -172,6 +178,7 @@ func New(opts Options) *Client {
 		newSession:       opts.NewSession,
 		resumed:          opts.Resumed,
 		online:           opts.Online,
+		hello:            opts.Hello,
 		log:              opts.Log,
 		retryMin:         orDefault(opts.RetryMin, defaultRetryMin),
 		retryMax:         orDefault(opts.RetryMax, defaultRetryMax),

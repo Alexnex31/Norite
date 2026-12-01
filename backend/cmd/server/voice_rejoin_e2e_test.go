@@ -296,11 +296,13 @@ func (c *clientHome) breadcrumbHoldsNoSecret(t *testing.T) {
 
 // voiceStatus is what `norite voice status --json` prints, as far as these tests read it.
 type voiceStatus struct {
-	State     string `json:"state"`
-	Channel   string `json:"channel"`
-	Reason    string `json:"reason"`
-	Available bool   `json:"available"`
-	Self      struct {
+	State         string `json:"state"`
+	Channel       string `json:"channel"`
+	Reason        string `json:"reason"`
+	Available     bool   `json:"available"`
+	Unavailable   string `json:"unavailable"`
+	InstanceVoice string `json:"instance_voice"`
+	Self          struct {
 		Mute bool `json:"mute"`
 	} `json:"self"`
 	Rejoin *struct {

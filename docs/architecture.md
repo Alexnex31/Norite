@@ -2486,8 +2486,15 @@ behind one NAT. With the SFU on every interface, the default, the relay serves b
 `127.0.0.1` and `::1`, since a client reaching TURN over IPv6 asks for an IPv6 relay. All of it is `[voice]`, and none of it is bound unless `enabled` is set (M27).
 
 **Voice deployment opt-out**: TURN/SFU need a reachable public IP and forwarded UDP ports — a real burden
-many home self-hosters can't satisfy. An Instance Admin can disable voice entirely; the SFU/TURN never start,
-voice+text channel pairs degrade to text-only, and voice UI is hidden entirely in TUI/GUI (never grayed out).
+many home self-hosters can't satisfy. An Instance Admin can disable voice entirely (`[voice] enabled`, asked by
+`norite instance init`); the SFU/TURN never start, and every gateway connection's HELLO says so (`features`
+without `"voice"`), so a client knows before it joins. A voice channel holds its own text (M37), and on such an
+instance it degrades to that text: kept and creatable, listed but drawn disabled, its call unjoinable and its
+messages as before. That reverses "never grayed out" for channels alone. Every other voice element (the call
+strip and view, the voice chords, the rail's `♪`, the help's VOICE group) is hidden entirely in TUI/GUI, never
+grayed out. The command tree stays the same on every instance, so a scripted `norite voice join` is refused
+with the reason, exit 4, rather than being an unknown command. M66's matchmaking pair loses its voice half the
+same way (`guilds.MatchmakingHasVoice`).
 
 **No call recording, ever** — a permanent non-goal. Public-matchmaking voice abuse therefore has no recorded
 evidence; both TUI and GUI mitigate this with a real-time **active-speaker indicator** (a highlight/ring

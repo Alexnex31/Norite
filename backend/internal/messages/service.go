@@ -78,9 +78,9 @@ type SendInput struct {
 // the same snapshot the write happens in), the insert, and the `last_message_id` update that would
 // otherwise be a second round trip a crash could lose.
 //
-// Only a text channel accepts one. [ChannelGuildText] carries the reasoning; the check is here rather
-// than in guildauth because "may this channel hold a message" is this package's question, not an
-// authorization one — guildauth is right that the caller may act in the channel.
+// Only a text channel, or a voice channel's text, accepts one. [ChannelGuildText] carries the reasoning;
+// the check is here rather than in guildauth because "may this channel hold a message" is this package's
+// question, not an authorization one — guildauth is right that the caller may act in the channel.
 //
 // No audit entry. Rule 2 was narrowed at M15 and posting in a channel you are permitted to post in
 // exercises authority over nobody — see [ActionMessageDelete] for the whole reasoning.
@@ -117,7 +117,7 @@ func (s *Service) Send(ctx context.Context, actor auth.Actor, in SendInput) (Mes
 
 		// The channel row is already in hand, so the type check is free — and it has to happen somewhere,
 		// because guildauth only refuses a channel belonging to no guild. See ChannelGuildText.
-		if channel.Type != ChannelGuildText {
+		if !holdsMessages(channel.Type) {
 			return httpx.Errorf(httpx.ErrBadRequest, "this channel does not hold messages")
 		}
 

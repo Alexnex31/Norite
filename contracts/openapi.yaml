@@ -3330,12 +3330,12 @@ paths:
         Requires `SEND_MESSAGES` (and `VIEW_CHANNEL`, which every channel-scoped route folds in).
 
 
-        **Only a `GUILD_TEXT` channel accepts a message.** A category, a voice channel, or any reserved
-        type is refused with 400 however the caller's permissions resolve — permission answers whether you
-        may act in the channel, not whether the channel is one that holds messages. Text in voice channels
-        may be allowed later; allowing a type is additive, while disallowing one strands whatever was
-        already stored in it, so the narrow answer ships first. Reading, editing and deleting are not
-        restricted by type, so anything already stored stays reachable and removable.
+        **Only a `GUILD_TEXT` channel or a `GUILD_VOICE` channel accepts a message.** A voice channel's
+        text is its own (M37), under the same message permissions and no voice one, so it stays usable on
+        an instance that runs no voice server. A category or any reserved type is refused with 400 however
+        the caller's permissions resolve — permission answers whether you may act in the channel, not
+        whether the channel is one that holds messages. Reading, editing and deleting are not restricted by
+        type, so anything already stored stays reachable and removable.
 
 
         `reply_to_id` must name a live message in **this** channel. A reference to a message elsewhere is

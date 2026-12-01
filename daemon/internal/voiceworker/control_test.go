@@ -336,7 +336,7 @@ func TestAChangeOfProcessingIsAnsweredWithinItsBound(t *testing.T) {
 	processingWithin = 300 * time.Millisecond
 	v := standinVoice(t, "dspsilent", &selfServer{})
 	start := time.Now()
-	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Available: true, LocalMutes: []string{},
+	require.Equal(t, ipc.VoiceStatus{State: ipc.VoiceIdle, Available: true, InstanceVoice: ipc.VoiceInstanceUnknown, LocalMutes: []string{},
 		Speaking: []string{}}, v.Processing(ipc.VoiceJoin{}), "without a call")
 	require.Less(t, time.Since(start), processingWithin)
 

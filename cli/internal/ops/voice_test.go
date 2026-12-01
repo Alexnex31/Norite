@@ -51,3 +51,20 @@ func TestEachDeviceStateIsWordedForItsOS(t *testing.T) {
 		assert.Equal(t, c.want, ops.VoiceDevices(c.mic, c.spk, c.goos), c.name)
 	}
 }
+
+// A client shows voice only once the instance has said it runs it, and a listing says it is off only once
+// the instance has said it runs none (M37).
+func TestVoiceIsShownOnlyWhereTheInstanceSaidItRunsIt(t *testing.T) {
+	for _, tc := range []struct {
+		features   []string
+		shown, off bool
+	}{
+		{nil, false, false},
+		{[]string{}, false, true},
+		{[]string{ipc.FeatureVoice}, true, false},
+	} {
+		r := ipc.Ready{Features: tc.features}
+		assert.Equal(t, tc.shown, ops.VoiceShown(r), "%v", tc.features)
+		assert.Equal(t, tc.off, ops.VoiceOff(r), "%v", tc.features)
+	}
+}

@@ -15,6 +15,7 @@
         "ended_in_call",
         "available",
         "unavailable",
+        "instance_voice",
         "processing",
         "microphone",
         "speakers",
@@ -54,11 +55,19 @@
         },
         "available": {
           "type": "boolean",
-          "description": "Whether this daemon can join a call at all: since M33 any daemon signed in, over its connection to the instance."
+          "description": "Whether this daemon can join a call at all: since M33 any daemon signed in, over its connection to the instance, and since M37 false while the instance runs no voice server (`instance_voice` is `off`)."
         },
         "unavailable": {
           "type": "string",
           "description": "Why not, when `available` is false. Empty otherwise."
+        },
+        "instance_voice": {
+          "enum": [
+            "on",
+            "off",
+            "unknown"
+          ],
+          "description": "What the instance said of its voice server (M37): `on`, `off`, or `unknown` before it has said, while signed out, and from an instance older than M37. While `off`, `available` is false and `unavailable` says the instance runs no voice server."
         },
         "processing": {
           "description": "The call's audio processing as its join asked, from config.toml's voice keys (M30), while there is a call; null when there is none.",

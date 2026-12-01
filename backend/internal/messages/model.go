@@ -200,21 +200,24 @@ const (
 // something any importer could change.
 func MessageAuditActions() []string { return []string{AuditCreate, AuditEdit, AuditDelete} }
 
-// ChannelGuildText is the one channel type that holds messages, and it is guilds.ChannelGuildText.
+// ChannelGuildText and ChannelGuildVoice are the channel types that hold messages, and they are
+// guilds.ChannelGuildText and guilds.ChannelGuildVoice. A voice channel's text is its own (M37): whoever
+// sees the channel sees its chat, under the same three message bits as a text channel, and it stays
+// usable on an instance that runs no voice server, which is what "degrade to text-only" acts on.
 //
-// # Why the value is duplicated rather than imported
+// # Why the values are duplicated rather than imported
 //
 // `messages` may not import `guilds` — that is what the M15 chokepoint extraction was for, and importing
-// it back would make `guilds` the import root of every domain that acts inside a channel. So the value is
-// a literal here, exactly as the `message.delete` verb is a literal on the `guilds` side, and the pin that
-// stops the two drifting is a test in `cmd/server`, which imports both:
-// TestTheTextChannelTypeAgreesAcrossPackages.
+// it back would make `guilds` the import root of every domain that acts inside a channel. So the values
+// are literals here, exactly as the `message.delete` verb is a literal on the `guilds` side, and the pin
+// that stops the two drifting is a test in `cmd/server`, which imports both:
+// TestTheMessageChannelTypesAgreeAcrossPackages.
 //
 // # Why the check exists at all
 //
 // guildauth.guildOf refuses a channel belonging to no guild, which rules out DMs and group DMs. It says
 // nothing about the rest of the vocabulary, and `guilds.isGuildChannelType` is consulted only when a
-// channel is *created* — so before this constant a member holding view+send on a category could post into
+// channel is *created* — so before this check a member holding view+send on a category could post into
 // it, read it back, and advance its `last_message_id`. Reproduced on all three of GUILD_CATEGORY,
 // GUILD_VOICE and the reserved GUILD_ANNOUNCEMENT during M15's security audit.
 //
@@ -222,14 +225,22 @@ func MessageAuditActions() []string { return []string{AuditCreate, AuditEdit, Au
 // park content no client renders — no screen in docs/design/tui/SCREENS.md draws a category's backlog —
 // which makes it invisible to moderation while remaining served by the API.
 //
-// # Text only, deliberately, and it is the reversible direction
+// # Widened on purpose, in the reversible direction
 //
-// Discord accepts text in voice channels and this may want to later. Allowing a type later is additive;
-// disallowing one later strands whatever was already stored in it. So the narrow answer goes in first and
-// widening it stays a decision somebody makes on purpose. GUILD_ANNOUNCEMENT and GUILD_STAGE_VOICE are
-// reserved (rule 10) and unbuildable today — this is what stops them becoming message-bearing by default
-// on the milestone that finally creates one.
+// M15 accepted text alone, noting that Discord accepts text in voice channels and this might want to
+// later: allowing a type later is additive, disallowing one later strands whatever was already stored in
+// it. M37 made that decision for GUILD_VOICE, and for nothing else. GUILD_ANNOUNCEMENT and
+// GUILD_STAGE_VOICE are reserved (rule 10) and unbuildable today — this is what stops them becoming
+// message-bearing by default on the milestone that finally creates one.
 //
 // Only Send is gated. List, Update and Delete still work on anything already stored, so content that
 // predates this check stays readable and — more to the point — removable.
-const ChannelGuildText int16 = 0
+const (
+	ChannelGuildText  int16 = 0
+	ChannelGuildVoice int16 = 2
+)
+
+// holdsMessages is whether a channel of this type accepts a message. See ChannelGuildText.
+func holdsMessages(typ int16) bool {
+	return typ == ChannelGuildText || typ == ChannelGuildVoice
+}

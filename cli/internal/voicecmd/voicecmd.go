@@ -694,7 +694,10 @@ func (v view) Text(t *output.Text) {
 	for _, line := range ops.VoiceRights(v.Rights) {
 		t.Line("%s.", line)
 	}
-	if !v.Available {
+	switch {
+	case v.InstanceVoice == ipc.VoiceInstanceOff:
+		t.Line("%s.", ops.NoVoiceServer)
+	case !v.Available:
 		t.Line("This daemon cannot join voice calls: %s.", output.Clean(v.Unavailable))
 	}
 }

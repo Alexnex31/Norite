@@ -72,7 +72,8 @@
           "required": [
             "heartbeat_interval",
             "server_time",
-            "version"
+            "version",
+            "features"
           ],
           "additionalProperties": false,
           "properties": {
@@ -89,6 +90,16 @@
             "version": {
               "type": "string",
               "description": "The server's release version, or \"dev\" for an unstamped build. Compared with the client's under ADR 0033; a dev build on either side is compatible with anything."
+            },
+            "features": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "voice"
+                ]
+              },
+              "description": "What the instance runs of the parts an operator may turn off (M37). \"voice\": it runs a voice server; absent, every join is refused voice_disabled and a client shows no call. A client ignores a member it does not know, which is a later feature."
             }
           }
         },

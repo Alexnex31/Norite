@@ -66,6 +66,9 @@ type State interface {
 	Guilds() []state.Guild
 	// Generation is the sign-in the state was built from, or 0 when it holds nothing.
 	Generation() uint64
+	// SetFeatures and Features keep what the instance's HELLO said it runs, per sign-in (M37).
+	SetFeatures(generation uint64, features []string) bool
+	Features(generation uint64) []string
 }
 
 // Relay performs a request with the daemon's credential. Its answer's ID is ignored and set by the server.
@@ -187,6 +190,17 @@ func (s *Server) Begin(generation uint64) {
 	defer s.mu.Unlock()
 	s.state.Begin(generation)
 	s.resyncLocked("the daemon's gateway session started afresh")
+}
+
+// Hello keeps what the instance said it runs (M37), from a HELLO for the sign-in generation. A client's
+// Ready carries it, and a client watching is resynced when it changes under the same sign-in, which a
+// correct instance never does without a restart that starts a fresh session anyway.
+func (s *Server) Hello(generation uint64, features []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.SetFeatures(generation, features) {
+		s.resyncLocked("the instance's features changed")
+	}
 }
 
 // End clears the state for a sign-in that is over and resyncs every client watching it.
@@ -328,6 +342,12 @@ func (s *Server) readyLocked() ipc.Ready {
 			// Read back out of a file a person can edit, so foreign again (rule 19).
 			Username: termsafe.Text(account.Username),
 		}
+	}
+
+	// What the instance runs, as its last HELLO for this sign-in said (M37): null before one, or with
+	// nobody signed in.
+	if ready.Account != nil {
+		ready.Features = s.state.Features(account.Generation)
 	}
 
 	// The guilds only when the state was built from the sign-in READY names. A login switches the session

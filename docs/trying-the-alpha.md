@@ -183,8 +183,11 @@ everybody's machines on one private network wherever they are.
   On Linux, `ip -4 addr` shows the machine's addresses; on Tailscale, `tailscale ip -4`.
 - **The server's firewall** must let that network reach TCP port 8080. With `ufw`, for example:
   `sudo ufw allow 8080/tcp`. A server built from `main` since M33 also listens for voice calls, on UDP 3479
-  and on UDP and TCP 3478: `sudo ufw allow 3479/udp`, `sudo ufw allow 3478`. `enabled = false` under
-  `[voice]` in its configuration turns calls off and binds neither.
+  and on UDP and TCP 3478: `sudo ufw allow 3479/udp`, `sudo ufw allow 3478`. To run it without calls,
+  answer no when the setup asks about voice, or pass `--no-voice` to `install-server.sh` (`--voice=false`
+  to `norite instance init`): nothing listens on those ports, and voice channels keep their text. An
+  instance already set up turns calls off with `enabled = false` under `[voice]` in its configuration, and a
+  restart.
 - **The trade-off**: passwords cross the network unencrypted, and the client says so every time it is
   about to send one. Inside a VPN that is fine — the tunnel encrypts everything. On a shared network
   where you do not trust everybody, use shape B instead.

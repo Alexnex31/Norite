@@ -374,14 +374,15 @@ func run() error {
 		return err
 	}
 
-	// Before readiness, since the gateway refuses upgrades until then: no join can write a row this sweep
-	// would delete.
-	if voiceCoordinator != nil {
-		if err := voiceCoordinator.Sweep(ctx); err != nil {
-			logger.Error().Err(err).Msg("could not clear the previous run's voice states")
-			shutdown(srv, gw, cfg.ShutdownTimeout, &logger)
-			return err
-		}
+	// Every voice_states row is the previous run's: a single process held every call they describe, and
+	// none survived its restart. Cleared whether or not voice is on now, or a restart that turned it off
+	// would list for good the people in calls that cannot exist (M37). Before readiness, since the gateway
+	// refuses upgrades until then: no join can write a row this sweep would delete. On the flagship's
+	// replicas the sweep is per replica (M112).
+	if err := db.New(pool).DeleteAllVoiceStates(ctx); err != nil {
+		logger.Error().Err(err).Msg("could not clear the previous run's voice states")
+		shutdown(srv, gw, cfg.ShutdownTimeout, &logger)
+		return err
 	}
 
 	health.MarkReady()

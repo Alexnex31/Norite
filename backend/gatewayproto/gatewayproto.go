@@ -93,7 +93,16 @@ type Hello struct {
 	ServerTime time.Time `json:"server_time"`
 	// Version is the server's release version, or "dev" for an unstamped build (ADR 0033).
 	Version string `json:"version"`
+	// Features lists what the instance runs of the parts an operator may turn off (M37): FeatureVoice when
+	// it runs a voice server. A member a client does not know is a later feature, and is ignored, never a
+	// reason to refuse the HELLO. A server from before M37 sends none, which is not the same as an empty
+	// list: nothing was said.
+	Features []string `json:"features"`
 }
+
+// FeatureVoice is HELLO's feature for an instance running a voice server: absent, every join is refused
+// voice_disabled, and a client shows no call (M37).
+const FeatureVoice = "voice"
 
 // Identify authenticates a new session.
 type Identify struct {

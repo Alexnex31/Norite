@@ -374,6 +374,14 @@ const (
 	VoiceInCall = "in_call"
 )
 
+// What VoiceStatus.InstanceVoice says (M37). Unknown is drawn as off and joined as on: a screen shows no
+// voice until the instance has said it runs it, and a join lets the instance answer.
+const (
+	VoiceInstanceOn      = "on"
+	VoiceInstanceOff     = "off"
+	VoiceInstanceUnknown = "unknown"
+)
+
 // VoiceStatus is the answer to every request about voice.
 type VoiceStatus struct {
 	// State is VoiceIdle, VoiceJoining or VoiceInCall, and Channel the call's channel id while there is one.
@@ -385,9 +393,14 @@ type VoiceStatus struct {
 	// was (M33): a client words the two apart. False while there is a call, and before any.
 	EndedInCall bool `json:"ended_in_call"`
 	// Available is whether this daemon can join a call at all, and Unavailable says why not when it
-	// cannot. Before M33 only a build for M26's harness could.
+	// cannot. Before M33 only a build for M26's harness could; since M37 it is also false while the
+	// instance said it runs no voice server, which InstanceVoice tells apart from this daemon's own reason.
 	Available   bool   `json:"available"`
 	Unavailable string `json:"unavailable"`
+	// InstanceVoice is what the instance signed in to said of its voice server, in its gateway's HELLO
+	// (M37): VoiceInstanceOn, VoiceInstanceOff, or VoiceInstanceUnknown before it has said, signed out, or
+	// from a server older than M37.
+	InstanceVoice string `json:"instance_voice"`
 	// Processing is the call's audio processing as its join asked (M30), while there is a call; nil when
 	// there is none.
 	Processing *VoiceJoin `json:"processing"`

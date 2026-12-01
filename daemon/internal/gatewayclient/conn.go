@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -72,6 +73,9 @@ func (c *Client) converse(ctx context.Context, ws *websocket.Conn, cred session.
 	if !compat.Checked {
 		c.log.Warn().Str("server_version", termsafe.Text(hello.Version)).Str("client_version", c.version).
 			Msg("gateway version check skipped: a development build is on one side")
+	}
+	if c.hello != nil {
+		c.hello(cred.Generation, knownFeatures(hello.Features))
 	}
 
 	// The token is asked for now, after HELLO's clock has been sampled, rather than when dialing. A laptop
@@ -258,6 +262,22 @@ func (c *Client) readHello(ctx context.Context, ws *websocket.Conn) (gatewayprot
 	// Dated from when the frame arrived, so the time spent decoding it does not count against the estimate.
 	c.creds.ObserveServerTime(hello.ServerTime.Add(time.Since(received)))
 	return hello, endResume, true
+}
+
+// knownFeatures is the members of HELLO's features this daemon knows, each once: nil when the instance
+// sent no list, which is not the empty list an instance running none sends. The rest is a stranger's text,
+// kept nowhere, so a hostile instance's list costs a pass over a frame already read-limited.
+func knownFeatures(said []string) []string {
+	if said == nil {
+		return nil
+	}
+	out := []string{}
+	for _, f := range said {
+		if f == gatewayproto.FeatureVoice && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // tokenFor gets an access token for IDENTIFY or RESUME. again is true when the sign-in changed meanwhile —

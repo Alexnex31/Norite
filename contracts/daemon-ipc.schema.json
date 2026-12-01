@@ -173,7 +173,8 @@
       "required": [
         "standing",
         "account",
-        "guilds"
+        "guilds",
+        "features"
       ],
       "additionalProperties": false,
       "properties": {
@@ -202,6 +203,23 @@
             "$ref": "#/$defs/GuildSummary"
           },
           "description": "The summaries the daemon holds from its gateway connection, for the sign-in account names. Empty, never null, before the gateway's own READY, while signed out, and while the state still belongs to a sign-in that just ended."
+        },
+        "features": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "voice"
+                ]
+              }
+            }
+          ],
+          "description": "What the instance runs of the parts an operator may turn off, as its gateway's HELLO said for the sign-in account names (M37): \"voice\" when it runs a voice server. null while nothing has been heard, while signed out, and from an instance older than M37; a client draws null as no voice and joins as if there were. The daemon passes on only the members it knows. A watching client is resynced (4100) when it changes under one sign-in."
         }
       }
     },
@@ -685,15 +703,16 @@
     "VoiceStatus": {
       "type": "object",
       "description": "The body of a 200 answer to every request under /@daemon/voice (M28): GET /@daemon/voice, POST /@daemon/voice/join/{channel} and POST /@daemon/voice/leave, and since M34 POST /@daemon/voice/mute, /unmute, /deafen, /undeafen, /local-mute/{user}, /local-unmute/{user}, /streams/{n} (0 to 19) and /processing, and since M35 POST /@daemon/voice/mode. Only the join, /processing and /mode take a body: a VoiceJoin (M30, its input half M35), a VoiceProcessing and a VoiceMode. /mode carries the key the person holds to talk, which is theirs: the sixth thing of the user's a request under /@daemon/ carries, sent only to a daemon that answered GET /@daemon/voice, as the processing is. A local mute or a streams request carries an id or a number in its path, and is sent only to a daemon that answered GET /@daemon/voice, as the join is. The join's path carries a channel id and its body the user's settings, so a client asks GET /@daemon/voice first and sends either only to a daemon that answered it: a daemon older than these requests relays the path to its instance (docs/security-ledger.md). Trust tier: the attach socket's alone; the port for scripts serves nothing under /@daemon/. /processing changes the call there is and nothing after it, the next join carrying its own processing, and answers once the voice worker says the processing asked for runs, or that it failed, or after 2 s, when dsp still says what runs; at once when no report can come, a worker that never said what it processes or a microphone that delivers nothing. A join answers once the call is up; one refused for a reason the daemon understood (signed out, not available in this build) answers the relay's conflict error, and one that was tried and failed (the voice worker, the voice server) answers failed, each with the reason.",
-      "required": ["state", "channel", "reason", "ended_in_call", "available", "unavailable", "processing", "microphone", "speakers", "rights", "self", "local_mutes", "max_streams", "speaking", "dsp", "downlink", "sending", "input", "rejoin"],
+      "required": ["state", "channel", "reason", "ended_in_call", "available", "unavailable", "instance_voice", "processing", "microphone", "speakers", "rights", "self", "local_mutes", "max_streams", "speaking", "dsp", "downlink", "sending", "input", "rejoin"],
       "additionalProperties": false,
       "properties": {
         "state": { "enum": ["idle", "joining", "in_call"], "description": "idle is no call; joining is a join under way; in_call is connected, the voice server having said ready." },
         "channel": { "type": "string", "pattern": "^([0-9]{1,20})?$", "description": "The call's channel id while there is a call, or empty." },
         "reason": { "type": "string", "maxLength": 256, "description": "Why the last call ended or the last join failed, for a person, or empty. Sanitized: it may be the voice worker's or the voice server's words." },
         "ended_in_call": { "type": "boolean", "description": "Whether reason is why a call that was up ended, rather than why a join failed before it was (M33), so that a client words the two apart. False while there is a call, and before any." },
-        "available": { "type": "boolean", "description": "Whether this daemon can join a call at all. Until M33 only a build for M26's harness could; since, a daemon signed in to an instance that runs voice." },
+        "available": { "type": "boolean", "description": "Whether this daemon can join a call at all. Until M33 only a build for M26's harness could; since, a daemon signed in to an instance that runs voice, and since M37 false while the instance said it runs none (instance_voice off)." },
         "unavailable": { "type": "string", "description": "Why not, when available is false; empty otherwise." },
+        "instance_voice": { "enum": ["on", "off", "unknown"], "description": "What the instance signed in to said of its voice server in its gateway's HELLO (M37): on, off, or unknown before it has said, while signed out, and from an instance older than M37. While off, available is false and unavailable says the instance runs no voice server, and a join is refused by the daemon before any worker starts. unknown is drawn as off and joined as on." },
         "processing": { "oneOf": [{ "type": "null" }, { "type": "object", "required": ["echo_cancellation", "noise_suppression", "auto_gain"], "additionalProperties": false, "properties": { "echo_cancellation": { "type": "boolean" }, "noise_suppression": { "type": "boolean" }, "auto_gain": { "type": "boolean" } } }], "description": "The call's audio processing as its join asked (M30), a VoiceJoin, while there is a call; null when there is none." },
         "microphone": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/VoiceDevice" }], "description": "What the call's microphone is doing (M32), as its voice worker last said; null before it has. Kept after a call its devices ended, so a client can say why; null after any other end, after a leave and at the next join. A join answers once the call is up and this is past opening, or after 3 s." },
         "speakers": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/VoiceDevice" }], "description": "What the call's speakers are doing (M32), as for microphone. Both failing as a call starts end it." },

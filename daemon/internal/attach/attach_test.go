@@ -334,6 +334,50 @@ func TestReadyNeverPairsOneAccountWithAnothersGuilds(t *testing.T) {
 	assert.Empty(t, c.Ready().Guilds, "the guilds belong to the sign-in that just ended")
 }
 
+// TestReadySaysWhatTheInstanceRuns: Ready carries what the instance's HELLO said for the sign-in it names
+// (M37), null before any HELLO, for another sign-in's, and once the sign-in ended.
+func TestReadySaysWhatTheInstanceRuns(t *testing.T) {
+	ts := newTestServer(t, echoRelay())
+	assert.Nil(t, ts.attach(t, false).Ready().Features, "nothing heard yet")
+
+	ts.Hello(1, []string{ipc.FeatureVoice})
+	assert.Equal(t, []string{ipc.FeatureVoice}, ts.attach(t, false).Ready().Features)
+	ts.Hello(1, []string{})
+	assert.Equal(t, []string{}, ts.attach(t, false).Ready().Features, "an instance running nothing says so")
+
+	ts.Hello(2, []string{ipc.FeatureVoice})
+	assert.Nil(t, ts.attach(t, false).Ready().Features, "another sign-in's HELLO")
+
+	ts.Hello(1, []string{ipc.FeatureVoice})
+	ts.End()
+	assert.Nil(t, ts.attach(t, false).Ready().Features, "the sign-in ended")
+}
+
+// TestAClientWatchingIsResyncedWhenTheInstancesFeaturesChange: a Ready a watching client was built from
+// stops holding when a HELLO under the same sign-in says otherwise, and holds when it says the same.
+func TestAClientWatchingIsResyncedWhenTheInstancesFeaturesChange(t *testing.T) {
+	ts := newTestServer(t, echoRelay())
+	ts.Hello(1, []string{ipc.FeatureVoice})
+	watching := ts.attach(t, true)
+
+	ts.Hello(1, []string{ipc.FeatureVoice})
+	select {
+	case <-watching.Done():
+		t.Fatal("a HELLO that said the same resynced the client")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	ts.Hello(1, []string{})
+	select {
+	case <-watching.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watching client was not resynced")
+	}
+	var ce *ipc.CloseError
+	require.ErrorAs(t, watching.Err(), &ce)
+	assert.Equal(t, ipc.CloseResync, ce.Code)
+}
+
 func TestAnIncompatibleClientIsRefusedWithTheReason(t *testing.T) {
 	ts := newTestServer(t, echoRelay(), func(s *Server) { s.version = "0.2.0" })
 	r := ts.raw(t)
