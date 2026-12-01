@@ -189,10 +189,11 @@ email = "admin@example.com"
 
 [voice]
 # Start the SFU, which carries calls' audio, and the TURN server beside it. Default true: calls need both.
-# False binds nothing and turns calls off. Every setting below is checked at startup whether or not this
-# is on. Clients are told TURN is at [http].public_base_url's host name, at turn_listen's port (and
-# turn_tls_listen's): without public_base_url no relay is offered, and a network refusing UDP to the SFU
-# cannot join.
+# False binds nothing and turns calls off: every client's gateway HELLO says so, a join is refused
+# voice_disabled, and voice channels keep their text (M37). Every setting below is checked at startup
+# whether or not this is on. Clients are told TURN is at [http].public_base_url's host name, at
+# turn_listen's port (and turn_tls_listen's): without public_base_url no relay is offered, and a network
+# refusing UDP to the SFU cannot join.
 enabled = true
 
 # The SFU's one UDP port, which every call's media arrives on. Open it to the world. Default ":3479", every

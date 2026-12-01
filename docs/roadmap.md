@@ -2920,6 +2920,48 @@ of this section.
   instance binds none of their ports. What is left here is the wizard's question, the UI and the
   degradation. **From M33:** the toggle is on by default, and a join on an instance with it off is refused
   `voice_disabled`; a client that hides voice needs to know before it joins, which nothing says yet.
+
+  **Reading the entry against the code corrected it three times.** "Never starts the SFU/TURN processes"
+  was already true, the two being goroutines of `norite-server` that a disabled instance never starts; what
+  was missing was a test on the binary. "Voice+text channels" named nothing: a voice channel held no
+  message (M15) and a guild pairs no channel with another, the only pair in the doc set being M66's. And the
+  command tree cannot hide anything without making `--help` a daemon round trip and a script's
+  `norite voice join` an unknown command, which `architecture.md` §6 already said by naming the TUI and the
+  GUI alone. **The author then settled two things**: a voice channel has its text in it, so the degradation
+  is that text, and on an instance without voice a voice channel is listed, drawn disabled, rather than
+  hidden, which reverses "never grayed out" for channels and for nothing else.
+
+  **As built** (planned by reading the entry against the code, D2, D13, D14 and D20 the author's):
+  - **HELLO says what the instance runs**: `features`, a list, `"voice"` when it runs a voice server, so
+    M66's matchmaking toggle is a member and not a second field. Every connection hears it, resumes
+    included. The value is `instance.Features`, which the gateway builds from whether it has a voice server,
+    the thing that decides a join, so HELLO and op 4 cannot disagree; `guilds.MatchmakingHasVoice` reads it
+    for M66. A daemon keeps the members it knows and ignores the rest, and tells an instance that said
+    nothing (older than M37) from one that runs nothing.
+  - **The daemon passes it on**: the socket's `Ready.features` for the sign-in it names, null until a HELLO;
+    `VoiceStatus.instance_voice`, `on`, `off` or `unknown`, with `available` false while off. It refuses a
+    join itself while the instance said off, in op 4's words, before a worker starts, and gives up a call
+    waiting to be joined again, spending no attempt.
+  - **The CLI says it as the administrator's choice**: "This instance runs no voice server: its
+    administrator has turned calls off." A join exits 4 with the reason, and the command tree is the same on
+    every instance. `norite channel list` shows `voice (off)`; `--json` is unchanged.
+  - **A voice channel holds its own text**: `Send` accepts `GUILD_VOICE`, under the three message bits and no
+    voice bit, so on an instance without voice the channel is its text. The reserved types stay refused.
+  - **Voice channels are kept and creatable** on an instance without voice, untouched on the server: they are
+    the guild's structure, and their calls work again when voice is turned back on.
+  - **The startup sweep of `voice_states` runs whatever `[voice]` says.** It ran only with voice on, so a
+    restart that turned voice off kept the previous run's calls listed for good.
+  - **`norite instance init` asks**, quick start included, yes by default, naming UDP 3479 and 3478 and TCP
+    3478; `--voice` and `--voice=false` answer it, and the summary says which both ways.
+    `install-server.sh --no-voice` passes it through.
+  - **The screens to come are told** (`docs/design/tui/README.md`): until the daemon's Ready lists `voice`,
+    a voice channel is drawn dim, its call unjoinable and its text open, and every other voice element is
+    absent. `ops.VoiceShown` is where a client asks. M41, M42, M44, M54 and M55 each carry the clause.
+
+  Done when, as built: `TestAServerWithoutVoiceBindsNothingSaysSoAndForgetsTheLastRunsCalls` runs
+  `norite-server` with voice off against a database holding a previous run's call, and
+  `TestAnInstanceWithoutVoiceIsSaidAndRefusedByTheRealClient` runs the real daemon and CLI against an
+  instance without a voice server.
 - **M37a — Snap package**: `norite` and `norite-server` in the Snap Store, the one channel
   [ADR 0035](adr/0035-package-managers.md) held back. Both names were registered when that ADR landed,
   so nobody else takes them. Placed after Phase E because the client snap carries the voice-worker, and
@@ -3007,6 +3049,11 @@ of this section.
   refused, then the rail collapses). Depends on M20 for the socket the real data will arrive on. Done when:
   the frame renders at 120×40 and at 80×24 with the documented columns dropped, and nothing in it assumes a
   feature that does not exist yet.
+
+  **From M37:** until the daemon's Ready lists `voice` (`ops.VoiceShown`), the channel list draws a voice
+  channel dim, its call unjoinable and its text open, and the rail draws no `♪`; the done-when includes an
+  instance without voice (`docs/design/tui/README.md`). Its `▾ VOICE` section lists the voice channels,
+  which home (M20a) leaves out, since each holds text from M37.
 - **M42 — TUI status bar** (`7a`): the bottom two rows, present on every screen — row 1 route/counts/health,
   row 2 the contextual chord set. Never wraps: segments truncate in the documented order. Done when: every
   screen built after this feeds it without special-casing, and a narrow terminal truncates rather than
@@ -3014,6 +3061,9 @@ of this section.
 
   **Inherited from M24.** The health block carries the update notice `7a` now specifies; M24 drew the
   same sentence on home, which this replaces.
+
+  **From M37:** until the daemon's Ready lists `voice` (`ops.VoiceShown`), the status bar carries no voice
+  segment and row 2 no voice chord.
 - **M43 — TUI message rendering** (`1a`): author grouping, day dividers, system lines, the composer, and the
   small allow-list-only markdown renderer (bold/italic/code/links/mentions — not `glamour`, to keep the
   trusted-rendering surface as narrow as the security posture used everywhere else). Every rendered string
@@ -3036,6 +3086,10 @@ of this section.
   `C-c` app, `M-x` command mode, `M-1`…`M-9` guilds), armed-prefix feedback in the status bar, unknown
   chords as a status-bar error rather than a modal, `[tui.keys]` in the config file with hot reload, the
   help overlay, and the rebinding UI with its overrides panel. Depends on M21 for the config file.
+
+  **From M37:** until the daemon's Ready lists `voice` (`ops.VoiceShown`), the help shows no VOICE group and
+  the voice chords are not bound: a chord that can only be refused is the graying out M37 forbids for
+  everything but a channel.
 
   **A chord that runs something is the first config key that can do harm, and two things M21 left for
   it.** M21 keeps a `config.toml`'s mode as its owner set it, which is right while every key is a color
@@ -3131,6 +3185,10 @@ of this section.
   since it holds no guild; this view draws their names from its own member list. Done when: a call
   renders as a strip that never hides the conversation, `C-c V` promotes it to the full view, and the level
   meters redraw without a full repaint.
+
+  **From M37:** until the daemon's Ready lists `voice` (`ops.VoiceShown`), neither the strip nor the view
+  exists. And `4a`/`4b` draw the voice channel's own text beside the call: a voice channel holds messages
+  since M37, and the composer above the strip writes to it.
 - **M55 — TUI lifecycle and state screens** (`5a`, `5c`, `5d`): first run (the device-code path of M9, with
   the browser login of M8 shown as progress rows when a browser is available), disconnected — cached header,
   the retry banner, queued messages marked `◷` in an in-memory outbox flushed in order on reconnect — and the
@@ -3138,6 +3196,10 @@ of this section.
   DMs at M57, its redeem box over the invite routes M20a built, and `5e` (whisper composer) with whispers at
   M61. `5a` draws `norite setup` (the `easier-setup` branch), which already runs the first run's steps in the
   command tree: the screen is its progress, not a second flow.
+
+  **From M37:** until the daemon's Ready lists `voice` (`ops.VoiceShown`), a voice channel reads `off` where
+  `5c` has it read `unavailable`: the same dim row, saying the instance's choice rather than a lost
+  connection.
 
   **`5a` is also where a device-code flow that stalls has to say so.** ADR 0029 left one case pending: a
   device flow whose browser half signs in with a provider that will not vouch for the address gets an
@@ -3320,6 +3382,11 @@ of this section.
   instance-level toggle defaulting ON (extends `norite instance init` again). Lights up the `◎` discover
   entry in the TUI rail. Done when: a public channel can be
   created, joined without invite, and automatically removed once empty per its lifecycle rules.
+
+  **From M37:** the voice half is created only where the instance runs voice, which
+  `guilds.MatchmakingHasVoice` decides from the gateway's `instance.Features` (`voice_channel_id` NULL
+  otherwise); creating a pair calls it, so the pair and HELLO cannot disagree. On an instance without voice
+  the pair is its text alone.
 - **M67 — Public matchmaking anti-abuse**: the minimum account-age/verification threshold gate, layered on
   top of existing rate limiting — including that limiting's global `/64` IPv6-subnet grouping
   (`architecture.md` §11),

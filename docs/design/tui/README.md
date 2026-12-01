@@ -165,6 +165,22 @@ The same rule covers the smaller cases: `1a`'s `◎` discover entry until `M66`,
 until `M60` (the `AUTO` badge itself is drawn from `M22`), `1d`'s plugin-command tally until `M89`, and the `peers` pane's contents until `M94` — the
 pane type can be cycled to from `M46` and shows an empty state until then.
 
+## An instance that runs no voice server
+
+Every screen that draws voice is drawn for an instance that runs it, and **none of it is drawn until the
+instance has said so**: the daemon's `Ready` carries the instance's `features`, from its gateway's HELLO,
+and a client asks `ops.VoiceShown` (M37). Before the instance has said, nothing voice is drawn, so nothing
+appears and then vanishes; a join still goes ahead and lets the instance answer.
+
+While it is false, **a voice channel is the one voice element drawn, and it is drawn disabled**: `1a`'s
+`▾ VOICE` rows dim, as `5c` draws them for a client offline, reading `off` where `5c` reads `unavailable`.
+The channel still opens, because a voice channel holds its own text (M37), and `4a`/`4b` place that text
+beside the call when there is one. Its call cannot be joined. **Everything else voice is absent, never
+grayed out**: `4a`'s strip and `4b`'s view, the status bar's voice segment, the voice chords and the help's
+VOICE group, `1a`'s rail `♪` and the search mix's `♪`. A chord that could only be refused is the graying out
+this rule forbids. The command tree is the exception, unchanged on every instance, so that a script's
+`norite voice join` is refused with its reason rather than being an unknown command.
+
 ## Interactions & behavior
 - **Keybindings**: Emacs-style chords, two prefixes — `C-x` for panes/windows, `C-c` for app
   actions; `M-x` for command mode; `M-1…M-9` jump to guild N. Full table: **KEYMAP.md**.

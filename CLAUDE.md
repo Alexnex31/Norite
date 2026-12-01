@@ -1655,10 +1655,12 @@ And on messages, from M15:
   a place to park content no client renders, which is invisible to moderation while the API keeps serving
   it. `messages.ChannelGuildText` gates `Send` only, so anything already stored stays readable and
   removable. **Text-only is the reversible direction**: allowing a type later is additive, disallowing one
-  later strands whatever was stored in it.
+  later strands whatever was stored in it. M37 took that decision for `GUILD_VOICE`, whose channel holds
+  its own text, and for no other type.
 - **The second value written in two places gets the same treatment as the first.**
-  `messages.ChannelGuildText` duplicates `guilds.ChannelGuildText` because neither package may import the
-  other, and `TestTheTextChannelTypeAgreesAcrossPackages` in `cmd/server` is what stops them drifting —
+  `messages.ChannelGuildText` (and since M37 `ChannelGuildVoice`) duplicates `guilds`' because neither
+  package may import the other, and `TestTheMessageChannelTypesAgreeAcrossPackages` in `cmd/server` is
+  what stops them drifting —
   the shape `TestTheMessageAuditVerbAgreesAcrossPackages` established one finding earlier. A cross-package
   literal is not a smell to remove here; it is a thing to *pin*, and the pin belongs in the one package
   that imports both.
@@ -2592,8 +2594,8 @@ And on voice signaling, from M33:
   224 is measured under the SFU's 256 kbps track bound with headers; raising it is a measurement, not an
   edit.
 - **`voice_states` is one row per connection** (migration 26), since ADR 0023 lets an account hold two.
-  A single process deletes every row at start (`DeleteAllVoiceStates`); the flagship's replicas sweep their
-  own (M112's entry).
+  A single process deletes every row at start (`DeleteAllVoiceStates`), from `main` and whatever `[voice]`
+  says (M37); the flagship's replicas sweep their own (M112's entry).
 - **An SFU bound to loopback announces nothing** outside the harness and the tests, which admit loopback,
   and `StartStack` warns.
 - **Testing:**
@@ -2768,6 +2770,32 @@ And on what a listener's downlink carries, from M36a:
   SFU's `voicetest` client offers the two extensions with `Downlink`, sends a `downlink` with
   `SendMessage`, and loses a share of its own sends with `SendOptions.Lost`. `TestSixVoicesAreHeardAtOnce`
   hears every tone in the mix by Goertzel's algorithm.
+
+And on what an instance runs, from M37:
+
+- **HELLO says what the instance runs** (`features`), and `instance.Features` is its one value, built by the
+  gateway from whether it has a voice server (`gateway.Server.Features`), which is what decides a join. A
+  new optional part is a field there, a constant in `gatewayproto`, a row in `Wire`, a value in the HELLO
+  schema's enum (`TestTheFeatureVocabularyMatchesTheContract`), and a member the daemon learns to keep
+  (`knownFeatures`). Anything else that decides from the features (M66's `guilds.MatchmakingHasVoice`)
+  reads that value, never `[voice]` again.
+- **A daemon keeps only the members it knows, and tells nothing said from nothing run.** A server older than
+  M37 sends no list, which is `unknown`, never `off`. What the instance said is kept for the sign-in its
+  HELLO came under, in the socket's state and in the voice state alike, and forgotten when that sign-in
+  ends.
+- **Unknown is drawn as off and joined as on** (`ops.VoiceShown`): nothing voice appears and then vanishes,
+  and a join made while the daemon reconnects lets the instance answer. **Off is refused by the daemon**, in
+  op 4's words, before a worker starts, and gives up a waiting rejoin without spending an attempt.
+- **A voice channel is the one voice element a client draws on an instance without voice**, dim, its call
+  unjoinable and its text open; everything else voice is absent (`docs/design/tui/README.md`). The command
+  tree never changes with an instance: a voice verb is refused with the reason, exit 4, and `--json` is
+  the same on every instance.
+- **What ends with a process is cleared whether or not the feature that wrote it is on.** The sweep of
+  `voice_states` ran only with voice on, so the restart that turns voice off kept the previous run's calls
+  listed for good. A sweep belongs to the table, not to the feature that writes it.
+- **Testing:** `TestAServerWithoutVoiceBindsNothingSaysSoAndForgetsTheLastRunsCalls` runs `norite-server`
+  itself; `voice_off_e2e_test.go` runs the real daemon and CLI against the harness's gateway, which has no
+  voice server; `instance_test.go` in `voiceworker` plays the instance's word with `Voice.Instance`.
 
 And on the first run, from the `easier-setup` branch:
 
