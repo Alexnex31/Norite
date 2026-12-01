@@ -414,7 +414,7 @@ range. From M4 on, the PR-plus-tag pairing above applies normally again.
 ## Milestone status
 
 **Phases B, C and D are complete** (B through M11a, C through M17 with M13a built last, D through M24).
-**Phase E is under way, M36a done.** The dependency-ordered roadmap, `M0` through `M125` plus suffixed
+**Phase E is under way, M37 done.** The dependency-ordered roadmap, `M0` through `M125` plus suffixed
 insertions, with Phase P (the flagship's Kubernetes track) running in parallel, is `docs/roadmap.md`, which is
 also the authority for what each milestone owes. What follows is a summary: the reasoning of a milestone is in
 its roadmap entry, its ADRs, `docs/security-ledger.md` and its commits, and this file's history keeps the long
@@ -602,6 +602,15 @@ agent never creates a `v*` tag or bumps a version.**
   once, found the listener's status counting the voices of the last second where the SFU counts those of
   the last five, so that a conversation's pauses silenced the line or misstated it at the floor; fixed with
   one hold for both, `voiceproto.VoicesHold`. Windows was not walked.
+- **M37 — Voice deployment opt-out**: done. HELLO says what the instance runs (`features`, from
+  `instance.Features`); the daemon passes it on in the socket's `Ready` and as `VoiceStatus.instance_voice`,
+  and refuses a join itself while the instance runs no voice server. A voice channel holds its own text, so
+  on such an instance it is listed `voice (off)`, its call refused, exit 4, and its text open; every other
+  voice element is absent from the screens to come. The startup sweep of `voice_states` runs whatever
+  `[voice]` says, which a restart turning voice off had left listed for good. `norite instance init` asks,
+  and `install-server.sh --no-voice` passes it through. Its manual pass, `install-server.sh` end to end in a
+  VM from release-shaped archives, found the wizard's voice heading printed above a question `--voice`
+  had answered, fixed. Windows, macOS and the Docker path were not walked.
 
 ## What keeps coming back
 

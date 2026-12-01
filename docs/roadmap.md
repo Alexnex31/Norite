@@ -2962,6 +2962,13 @@ of this section.
   `norite-server` with voice off against a database holding a previous run's call, and
   `TestAnInstanceWithoutVoiceIsSaidAndRefusedByTheRealClient` runs the real daemon and CLI against an
   instance without a voice server.
+
+  **Its manual pass** ran on Linux in a VM: `install-server.sh --no-voice` end to end from release-shaped
+  archives, `ss` showing no voice port before and after, the client's three answers read in a terminal, a
+  call up when the instance restarted with voice off (its row gone at ready, its rejoin given up with no
+  attempt spent), voice turned back on, and the wizard both ways. It found one thing, fixed: the wizard
+  printed the voice heading and its note about ports above a question `--voice` had answered. Windows, macOS
+  and `install-server.sh`'s Docker path were not walked.
 - **M37a — Snap package**: `norite` and `norite-server` in the Snap Store, the one channel
   [ADR 0035](adr/0035-package-managers.md) held back. Both names were registered when that ADR landed,
   so nobody else takes them. Placed after Phase E because the client snap carries the voice-worker, and
