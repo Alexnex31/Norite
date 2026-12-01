@@ -5,6 +5,7 @@ package ops
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/Alexnex31/Norite/daemon/ipc"
 )
@@ -16,6 +17,24 @@ const (
 	WindowsMicrophoneSetting = "Settings → Privacy & security → Microphone → Let desktop apps access your microphone"
 	MacMicrophoneSetting     = "System Settings → Privacy & Security → Microphone → norite-daemon"
 )
+
+// VoiceShown is whether a client draws voice for the daemon's Ready (M37): only once the instance has said
+// it runs a voice server. Before it has said, nothing voice is drawn, so nothing appears and then vanishes;
+// a join still goes ahead and lets the instance answer. While it is false a voice channel is drawn disabled,
+// its text still open, and every other voice element is absent (docs/design/tui/README.md).
+func VoiceShown(r ipc.Ready) bool {
+	return slices.Contains(r.Features, ipc.FeatureVoice)
+}
+
+// VoiceOff is whether the instance has said it runs no voice server (M37), which a listing says beside a
+// voice channel: a Ready from before the instance said anything claims neither.
+func VoiceOff(r ipc.Ready) bool {
+	return r.Features != nil && !VoiceShown(r)
+}
+
+// NoVoiceServer is what a status says of an instance that runs no voice server (M37): the administrator's
+// choice, not this daemon's failing.
+const NoVoiceServer = "This instance runs no voice server: its administrator has turned calls off"
 
 // VoiceDevices words what a call's microphone and speakers are doing, for a person on goos (M32), one line
 // each, or one for both when they say the same thing. Lines end without a full stop, and carry the

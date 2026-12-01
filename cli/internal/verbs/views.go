@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/Alexnex31/Norite/backend/apicontract"
+	"github.com/Alexnex31/Norite/cli/internal/daemonclient"
 	"github.com/Alexnex31/Norite/cli/internal/ops"
 	"github.com/Alexnex31/Norite/cli/internal/output"
+	"github.com/Alexnex31/Norite/daemon/ipc"
 )
 
 // The views are what --json prints, one per object a verb returns, and the shapes contracts/cli-json/
@@ -175,6 +177,17 @@ type channelView struct {
 	Overwrites    []overwriteView `json:"overwrites"`
 	CreatedAt     time.Time       `json:"created_at"`
 	UpdatedAt     time.Time       `json:"updated_at"`
+	// voiceOff is the instance having said it runs no voice server (M37), which the text says beside a voice
+	// channel: listed, its call off, its text open. Not in --json, which a script reads with the instance's
+	// features from `norite voice status --json`.
+	voiceOff bool
+}
+
+// voiceOff is whether the instance the daemon is signed in to said it runs no voice server (M37), as the
+// attachment's Ready has it. A connection that cannot say claims nothing.
+func voiceOff(c daemonclient.Caller) bool {
+	r, ok := c.(interface{ Ready() ipc.Ready })
+	return ok && ops.VoiceOff(r.Ready())
 }
 
 func channelFrom(c apicontract.Channel) channelView {
@@ -195,7 +208,11 @@ func (ch channelView) line() string {
 	if ch.ParentID != nil {
 		parent = "  in " + c(*ch.ParentID)
 	}
-	return fmt.Sprintf("%s  %-8s %s%s", c(ch.ID), c(ch.Type), output.OrNone(ch.Name), parent)
+	typ := c(ch.Type)
+	if ch.voiceOff && ch.Type == channelTypes[2] {
+		typ += " (off)"
+	}
+	return fmt.Sprintf("%s  %-11s %s%s", c(ch.ID), typ, output.OrNone(ch.Name), parent)
 }
 
 func (ch channelView) Text(t *output.Text) {

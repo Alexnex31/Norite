@@ -187,6 +187,22 @@ func TestTheSettingsAreSentOnlyWithTheChannel(t *testing.T) {
 	assert.Equal(t, []string{"null"}, unable.bodies)
 }
 
+// A join on an instance that runs no voice server is refused before anything is asked of a call, exit 4,
+// in the words op 4 uses, and --json prints nothing (M37's D11, D12).
+func TestAJoinOnAnInstanceWithoutVoiceIsRefused(t *testing.T) {
+	d := &fakeDaemon{status: ipc.VoiceStatus{State: ipc.VoiceIdle, Unavailable: "the instance runs no voice server",
+		InstanceVoice: ipc.VoiceInstanceOff, LocalMutes: []string{}, Speaking: []string{}}}
+	for _, asJSON := range []bool{false, true} {
+		d.asked = nil
+		r := norite(t, d, asJSON, "join", "1234")
+		var refused *clierr.RefusedError
+		require.ErrorAs(t, r.err, &refused)
+		assert.Equal(t, "the instance runs no voice server", refused.Message)
+		assert.Equal(t, []string{"GET " + ipc.PathVoice}, d.asked, "a join was asked of the daemon")
+		assert.Empty(t, r.out)
+	}
+}
+
 // A config that does not load is not the defaults, and nothing is asked: somebody who turned a switch off
 // and then broke the file would otherwise be put in a call with it on.
 func TestAConfigThatDoesNotLoadJoinsNothing(t *testing.T) {
@@ -315,6 +331,11 @@ func TestTheTextSaysHowTheCallStands(t *testing.T) {
 			[]string{"Not in a voice call.\nThe last join failed: this account may not join that voice channel.\n"},
 			[]string{"call ended"}},
 		{ipc.VoiceStatus{State: ipc.VoiceIdle, Unavailable: "not yet"}, []string{"cannot join voice calls: not yet."}, nil},
+		// An instance without voice is its administrator's choice, never this daemon's failing (M37).
+		{ipc.VoiceStatus{State: ipc.VoiceIdle, Unavailable: "the instance runs no voice server",
+			InstanceVoice: ipc.VoiceInstanceOff},
+			[]string{"Not in a voice call.\nThis instance runs no voice server: its administrator has turned calls off.\n"},
+			[]string{"This daemon cannot"}},
 		// The devices (M32): during a call, the worker's reason cleaned; after a call their failing ended.
 		{ipc.VoiceStatus{State: ipc.VoiceInCall, Channel: "42", Available: true,
 			Microphone: &ipc.VoiceDevice{State: ipc.VoiceDeviceFailed, Reason: "it stopped\x1b[2J delivering audio"},

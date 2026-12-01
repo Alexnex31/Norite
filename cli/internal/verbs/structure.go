@@ -27,7 +27,9 @@ func channelCommand(connect Connector) *cli.Command {
 			name: "list", usage: "List the guild's channels you can see, in position order",
 			ids: []string{"guild"},
 			run: func(ctx context.Context, cmd *cli.Command, e *env) (output.Result, error) {
+				var off bool
 				channels, err := with(ctx, e, func(c daemonclient.Caller) ([]apicontract.Channel, error) {
+					off = voiceOff(c)
 					return ops.ListChannels(ctx, c, cmd.Args().Get(0))
 				})
 				if err != nil {
@@ -35,7 +37,9 @@ func channelCommand(connect Connector) *cli.Command {
 				}
 				out := channelList{}
 				for _, ch := range channels {
-					out = append(out, channelFrom(ch))
+					v := channelFrom(ch)
+					v.voiceOff = off
+					out = append(out, v)
 				}
 				return out, nil
 			},
