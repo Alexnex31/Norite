@@ -156,6 +156,7 @@ func TestTheFanOutsRoleReadCannotScanTheWholeGuild(t *testing.T) {
 	             FROM generate_series(1, 1000) i`, base, int64(big))
 	f.exec(ctx, `ANALYZE voice_states`)
 	conns := []int64{base + 40000 + 10, base + 40000 + 500, base + 40000 + 990}
+	connIDs := []string{fmt.Sprint(conns[0]), fmt.Sprint(conns[1]), fmt.Sprint(conns[2])}
 	states, err := q.ListVoiceStatesOfConnections(ctx, conns)
 	require.NoError(t, err)
 	require.Len(t, states, 3)
@@ -165,7 +166,7 @@ func TestTheFanOutsRoleReadCannotScanTheWholeGuild(t *testing.T) {
 	).Scan(&statesStmt), "pgx prepared ListVoiceStatesOfConnections on this connection")
 	require.NoError(t, conn.QueryRow(ctx,
 		`EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE `+pgx.Identifier{statesStmt}.Sanitize()+
-			fmt.Sprintf(`('{%d,%d,%d}'::bigint[])`, conns[0], conns[1], conns[2]),
+			`('{`+strings.Join(connIDs, ",")+`}'::bigint[])`,
 	).Scan(&raw))
 	plans = nil
 	require.NoError(t, json.Unmarshal(raw, &plans))

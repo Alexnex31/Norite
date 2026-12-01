@@ -127,7 +127,9 @@ And on voice signaling, from M33:
   cancels the device's older joins under way and ends its older calls; one that finds a newer join or call
   of the device, or cannot read the device's calls, ends nothing and is refused. It reads all of that
   before it cancels or takes anything, so a refused join leaves the books as it found them (Phase E's
-  `/code-review`). The coordinator's books are indexed by guild, connection and device (`inGuild`,
+  `/code-review`). What the process holds of the device's is ended from its books, under the lock, never
+  from the rows, which miss an older join that established after they were read; the rows end only what
+  the books do not hold. The coordinator's books are indexed by guild, connection and device (`inGuild`,
   `byConn`, `onDevice`), each kept from `register` to `forgetLocked`, so nothing on a join's or a close's
   path walks every call the process holds.
 - **The account's own `VOICE_STATE_UPDATE` can precede the reply it follows**, which goes straight to the

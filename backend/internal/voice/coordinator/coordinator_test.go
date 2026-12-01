@@ -537,6 +537,73 @@ func TestAnOlderJoinEndsNothingOfANewerOneUnderWay(t *testing.T) {
 	assert.Equal(t, 1, f.rows(t))
 }
 
+// An older join of the device's that establishes between a newer join's read of the device's rows and its
+// replacing is ended by it: its row was not there to read, and it is no longer a join to cancel, so only
+// the books this process holds can find it (Phase E's second /code-review). The older join is held before
+// its provision, past its own replacing, and the newer one between its read and its lock.
+func TestAnOlderJoinEstablishingDuringANewerOnesReplacingIsEnded(t *testing.T) {
+	f := newFixture(t)
+	older, newer := f.offer(t), f.offer(t)
+	heldOld, releaseOld := make(chan struct{}), make(chan struct{})
+	heldNew, releaseNew := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	beforeProvision = func() {
+		if first.CompareAndSwap(false, true) {
+			close(heldOld)
+			<-releaseOld
+		}
+	}
+	t.Cleanup(func() { beforeProvision, afterDeviceRead = nil, nil })
+	type reply struct {
+		event   string
+		payload any
+	}
+	join := func(session, sdp string) reply {
+		ch, no := f.channel.String(), false
+		event, payload := f.c.Join(f.ctx, f.member, session, "one-device", gatewayproto.VoiceStateUpdate{
+			Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+		return reply{event, payload}
+	}
+	old, fresh := make(chan reply, 1), make(chan reply, 1)
+	go func() { old <- join("old", older) }()
+	<-heldOld
+	afterDeviceRead = func() {
+		close(heldNew)
+		<-releaseNew
+	}
+	go func() { fresh <- join("new", newer) }()
+	<-heldNew
+	close(releaseOld)
+	r := <-old
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, r.event, "%+v", r.payload)
+	oldConn, err := snowflake.Parse(r.payload.(gatewayproto.VoiceServer).ConnectionID)
+	require.NoError(t, err)
+	close(releaseNew)
+	r = <-fresh
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, r.event, "%+v", r.payload)
+	assert.Equal(t, []string{endedReplaced}, f.sfu.endsOf(oldConn), "the older call was not ended as replaced")
+	assert.Equal(t, 1, f.rows(t), "the device holds two calls")
+	assert.Nil(t, f.heldCall("old"))
+	assert.NotNil(t, f.heldCall("new"))
+}
+
+// A row of the device's that no call this process holds still stands for, here one left by an end whose
+// delete failed, is ended by the next join and goes, the joining session's own included: it was skipped by
+// its session, and stayed listed until the next start (Phase E's second /code-review).
+func TestAJoinEndsARowItsCallOutlived(t *testing.T) {
+	f := newFixture(t)
+	stale := f.ids.MustNext()
+	f.exec(t, `INSERT INTO voice_states (connection_id, guild_id, channel_id, user_id, session_id, device_id)
+	           VALUES ($1,$2,$3,$4,'s1','device-s1')`, int64(stale), int64(f.guild), int64(f.channel), int64(f.member))
+	event, payload := f.join(t, f.member, "s1", f.offer(t))
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+	assert.Equal(t, []string{endedReplaced}, f.sfu.endsOf(stale))
+	var n int
+	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT count(*) FROM voice_states WHERE connection_id = $1`,
+		int64(stale)).Scan(&n))
+	assert.Zero(t, n, "the stale row stayed")
+}
+
 // A connection the SFU closes while its join is still under way ends the join, which removes what it
 // recorded rather than leave a call nobody holds. Staged with the join held before its provision.
 func TestAConnectionClosedMidJoinLeavesNoCall(t *testing.T) {

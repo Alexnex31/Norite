@@ -82,6 +82,10 @@ var beforeProvision func()
 // newer join of the same device is staged.
 var beforeReplace func()
 
+// afterDeviceRead is the same inside the replacing, between its read of the device's rows and what it does
+// under the lock, where an older join establishing in between is staged.
+var afterDeviceRead func()
+
 // endWithin bounds an end the gateway asks for from a goroutine of its own.
 const endWithin = 10 * time.Second
 
@@ -664,24 +668,24 @@ func (c *Coordinator) take(sessionID, why string) *call {
 func (c *Coordinator) forgetLocked(cl *call) {
 	removeFrom(c.inGuild, cl.guild, cl)
 	removeFrom(c.onDevice, device{cl.user, cl.device}, cl)
-	if c.byConn[cl.conn] == cl {
-		delete(c.byConn, cl.conn)
-	}
+	delete(c.byConn, cl.conn)
 }
 
 // replace ends the joining session's own call, and every call its device holds on any session: a restarted
 // daemon's new session takes over from the one its previous run left behind for the resume window.
 //
 // The device's newest join wins, by its connection id, which is minted as the join starts and orders in
-// time. A join the device has under way on another session is canceled, so it does not establish a call
-// after this one: its row may not be written yet, so the listing below cannot find it. A join that finds
-// the device has a newer one, under way or established, ends nothing and reports false: it is the one
-// replaced (M33's /code-review). So does one that cannot read the device's calls, which would otherwise
-// leave an older call up beside it or end a newer one on another replica. Everything that decides is read
-// before anything is canceled or taken, so a join refused leaves the books as it found them: one that took
-// its session's call and then refused had forgotten a call it never ended (Phase E's /code-review). The ends
-// run at once, since one that says why waits a moment for the reason to leave, and this is on the join's
-// path.
+// time. A join that finds the device has a newer one, under way or established, ends nothing and reports
+// false: it is the one replaced (M33's /code-review). So does one that cannot read the device's calls,
+// which would otherwise leave an older call up beside it or end a newer one on another replica. Whatever
+// refuses is decided before anything is canceled or taken, so a refused join leaves the books as it found
+// them (Phase E's /code-review).
+//
+// What this process holds of the device's is found in its books, under the lock, and never through the
+// rows: an older join under way is canceled, since its row may not be written yet, and one that recorded
+// and established after the rows were read is in neither (Phase E's second /code-review). The rows end
+// what the books do not hold: another replica's calls, and a row its call outlived. The ends run at once,
+// since one that says why waits a moment for the reason to leave, and this is on the join's path.
 func (c *Coordinator) replace(ctx context.Context, joining *call) bool {
 	rows, err := c.q.ListVoiceStatesOfDevice(ctx, db.ListVoiceStatesOfDeviceParams{
 		UserID: int64(joining.user), DeviceID: joining.device,
@@ -696,36 +700,43 @@ func (c *Coordinator) replace(ctx context.Context, joining *call) bool {
 			return false
 		}
 	}
+	if afterDeviceRead != nil {
+		afterDeviceRead()
+	}
+	ending := map[*call]string{}
 	c.mu.Lock()
 	same := c.onDevice[device{joining.user, joining.device}]
+	here := make(map[snowflake.ID]bool, len(same))
 	for o := range same {
 		if o != joining && o.conn > joining.conn {
 			c.mu.Unlock()
 			return false
 		}
+		here[o.conn] = true
 	}
 	for o := range same {
-		if o != joining && c.joining[o.session] == o && o.canceled == "" {
-			o.canceled = canceledByReplace
+		switch {
+		case o == joining:
+		case c.joining[o.session] == o:
+			if o.canceled == "" {
+				o.canceled = canceledByReplace
+			}
+		case c.calls[o.session] == o:
+			delete(c.calls, o.session)
+			c.forgetLocked(o)
+			// The session's own call ends saying nothing, as a leave does.
+			ending[o] = endedReplaced
+			if o.session == joining.session {
+				ending[o] = ""
+			}
 		}
 	}
 	c.mu.Unlock()
-	ending := map[*call]string{}
-	if cl := c.take(joining.session, ""); cl != nil {
-		ending[cl] = ""
-	}
 	for _, r := range rows {
-		// The session's own call was taken above and ends saying nothing, as a leave does. Its row is the
-		// same call, which ended a second time saying it was replaced, the two ends racing to tell the
-		// client why (Phase E's /code-review).
-		if r.SessionID == joining.session {
-			continue
+		if !here[snowflake.ID(r.ConnectionID)] {
+			ending[&call{conn: snowflake.ID(r.ConnectionID), guild: snowflake.ID(r.GuildID),
+				channel: snowflake.ID(r.ChannelID), user: snowflake.ID(r.UserID)}] = endedReplaced
 		}
-		// Taken from this process's books if it is one of its sessions; a call on another replica is that
-		// replica's to forget, and its end finds the row gone.
-		c.take(r.SessionID, canceledByReplace)
-		ending[&call{conn: snowflake.ID(r.ConnectionID), guild: snowflake.ID(r.GuildID),
-			channel: snowflake.ID(r.ChannelID), user: snowflake.ID(r.UserID)}] = endedReplaced
 	}
 	c.endEach(ctx, ending)
 	return true

@@ -239,7 +239,8 @@ SELECT connection_id, guild_id, channel_id, user_id, session_id, device_id, mute
 
 // The rows of the connections given, for the voice re-check: those its process holds, by the primary key,
 // rather than every row of the guild, which grows with the calls other replicas hold (Phase E's
-// /code-review).
+// /code-review). voice_states_guild_id_idx, which 000026 says the re-check reads, is now there for the
+// guild's cascade alone.
 func (q *Queries) ListVoiceStatesOfConnections(ctx context.Context, connectionIds []int64) ([]VoiceState, error) {
 	rows, err := q.db.Query(ctx, listVoiceStatesOfConnections, connectionIds)
 	if err != nil {
