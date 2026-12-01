@@ -555,8 +555,7 @@ func runNext(connect Connector, arg int, prepare preparer, ask asker, next func(
 		case arg == argMode:
 		case arg != argNone && arg != argStreams && cmd.Args().Len() != 1:
 			return clierr.Usage("norite voice %s takes one %s", cmd.Name, what)
-		case arg != argNone && arg != argStreams && !ops.IsID(first),
-			arg == argUser && !ipc.IsUserID(first), arg == argChannel && !ipc.IsChannelID(first):
+		case arg == argUser && !ipc.IsUserID(first), arg == argChannel && !ipc.IsChannelID(first):
 			return clierr.Usage("%q is not a %s", output.Clean(first), what)
 		}
 		saved := ""
