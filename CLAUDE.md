@@ -413,22 +413,22 @@ range. From M4 on, the PR-plus-tag pairing above applies normally again.
 
 ## Milestone status
 
-**Phases B, C and D are complete** (B through M11a, C through M17 with M13a built last, D through M24).
-**Phase E is under way, M37 done.** The dependency-ordered roadmap, `M0` through `M125` plus suffixed
-insertions, with Phase P (the flagship's Kubernetes track) running in parallel, is `docs/roadmap.md`, which is
-also the authority for what each milestone owes. What follows is a summary: the reasoning of a milestone is in
-its roadmap entry, its ADRs, `docs/security-ledger.md` and its commits, and this file's history keeps the long
-versions of these entries.
+**Phases B, C, D and E are complete** (B through M11a, C through M17 with M13a built last, D through M24, E
+through M37, its Snap package having moved after the GUI as M78b). **Phase F is next.** The
+dependency-ordered roadmap, `M0` through `M125` plus suffixed insertions, with Phase P (the flagship's
+Kubernetes track) running in parallel, is `docs/roadmap.md`, which is also the authority for what each
+milestone owes. What follows is a summary: the reasoning of a milestone is in its roadmap entry, its ADRs,
+`docs/security-ledger.md` and its commits, and this file's history keeps the long versions of these entries.
 
 **A completed milestone's line says `done` and nothing about its tag.** The tag is always the milestone number
 lowercased, and `git tag` states it. Never write `(tag pending)`.
 
 **`M<N>a` means "inserted after `M<N>`"**, so a milestone can go at its dependency position without
 renumbering every reference. Letters run `a`, `b`, `c` in insertion order. Fifteen exist: `M11a`, `M13a`,
-`M16a`, `M16b`, `M20a`, `M36a`, `M37a`, `M56a`, `M62a`, `M67a`, `M72a`, `M72b`, `M76a`, `M78a`, `M93a`.
+`M16a`, `M16b`, `M20a`, `M36a`, `M56a`, `M62a`, `M67a`, `M72a`, `M72b`, `M76a`, `M78a`, `M78b`, `M93a`.
 A list that names its own members drifts on the next insertion, so check it:
 `grep -cE '^- \*\*M[0-9]+[a-z] — ' docs/roadmap.md`. **A suffixed milestone can be retired and its
-number is never reused**: `M17a` was folded into M20.
+number is never reused**: `M17a` was folded into M20, and `M37a` moved after the GUI as `M78b`.
 
 **Releases follow Semantic Versioning, and a milestone tag is not a version** (ADR 0033). `v0.1.0-alpha` at
 M20a, `v0.1.0` at the end of Phase D, the next MINOR at the end of each later feature phase through Phase O

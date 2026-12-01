@@ -4,8 +4,8 @@
 Accepted (2026-10-20), on the `package-managers` branch, which is not a milestone. **Amends
 [ADR 0020](0020-operations.md)** in one place: "any other install checks and says so" now says
 *which* command updates it, when the install came from a package manager this record publishes to. Adds
-two suffixed milestones, **M37a** (Snap) and **M78a** (Flatpak), and states the conditions under which a
-distribution's own repository becomes a third.
+two suffixed milestones, **M37a** (Snap, moved after the GUI as **M78b** on 2026-12-01) and **M78a**
+(Flatpak), and states the conditions under which a distribution's own repository becomes a third.
 
 ## Context
 Until now a release was archives on GitHub and two installer scripts. Somebody on Arch, Debian, Fedora,
@@ -71,12 +71,13 @@ winget's moderators approve each release's pull request, usually within days. Th
 manifest, not a decision about the project, and it is why winget is here and Snap is not.
 
 **Later, each with a home:**
-- **Snap, M37a.** Strict confinement is a port: it moves `$HOME`, so M3's and M21's directories move; it
-  cuts the keyring off behind a plug connected by hand; a strict snap cannot write a systemd user unit;
-  and it puts an `audio-record` gate in front of the microphone, which ADR 0034 records as the one Linux
-  case with a gate. Classic confinement runs the client as it is, and needs the Store's manual approval.
-  M37a requests classic for the client once Phase E's worker exists, so the request is judged on what
-  will ship. **Both names are registered now**, so nobody else takes them.
+- **Snap, M78b** (M37a until 2026-12-01). Strict confinement is a port: it moves `$HOME`, so M3's and
+  M21's directories move; it cuts the keyring off behind a plug connected by hand; a strict snap cannot
+  write a systemd user unit; and it puts an `audio-record` gate in front of the microphone, which ADR 0034
+  records as the one Linux case with a gate. Classic confinement runs the client as it is, and needs the
+  Store's manual approval. The snap waits for the GUI, so the Store judges it on every program the client
+  will ship; M37a's planning found the Store's policy naming these reasons for classic as unsupported, and
+  M78b's entry carries what else it found. **Both names are registered now**, so nobody else takes them.
 - **Flatpak, M78a.** Flathub takes graphical applications; a command tree and a daemon are not one. The
   GUI is M78, and Flatpak's sandbox asks the questions Snap's does.
 - **A distribution's own repository: no milestone until its condition holds**, and then a suffixed one at
@@ -196,7 +197,7 @@ if the primary leaks, every user re-imports.
 | Scoop bucket (`Alexnex31/scoop-bucket`) | the same shape, that repository only | `release.yml` secret |
 | winget | a token able to push to the author's fork of `winget-pkgs` and open a pull request | `release.yml` secret |
 | AUR | an SSH key registered to the author's AUR account | `release.yml` secret |
-| Snap Store (M37a) | Store credentials | not yet |
+| Snap Store (M78b) | Store credentials | not yet |
 
 **A channel whose secret is not set is skipped**, not failed: each publisher's `skip_upload` is true
 unless its secret is in the environment, so a missing one cannot fail a release after GitHub's half is

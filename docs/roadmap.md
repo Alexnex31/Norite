@@ -47,7 +47,7 @@ only on `v*`.
 
 **Packages** ([ADR 0035](adr/0035-package-managers.md)). From v0.1.1, every release that is not a
 pre-release also reaches the project's own APT, RPM and pacman repositories, the AUR, a Homebrew tap,
-winget, a Scoop bucket, and nixpkgs by pull request. Snap is M37a and Flatpak M78a. **A distribution's
+winget, a Scoop bucket, and nixpkgs by pull request. Flatpak is M78a and Snap M78b. **A distribution's
 own repository** (Arch `extra`, homebrew-core, Debian, Ubuntu, Fedora) gets a suffixed milestone when its
 condition holds, and not before: an adopter or sponsor in that project, and for a distribution that freezes
 versions, a handshake that tolerates an older MINOR, which ADR 0033 gives MAJOR ≥ 1. ADR 0035 states each
@@ -2969,27 +2969,9 @@ of this section.
   attempt spent), voice turned back on, and the wizard both ways. It found one thing, fixed: the wizard
   printed the voice heading and its note about ports above a question `--voice` had answered. Windows, macOS
   and `install-server.sh`'s Docker path were not walked.
-- **M37a — Snap package**: `norite` and `norite-server` in the Snap Store, the one channel
-  [ADR 0035](adr/0035-package-managers.md) held back. Both names were registered when that ADR landed,
-  so nobody else takes them. Placed after Phase E because the client snap carries the voice-worker, and
-  the Store should judge the confinement request on what will ship.
 
-  **Classic confinement, requested from the Store.** Strict is a port, not a package: it moves `$HOME`,
-  and with it M3's state directory and M21's config; the keyring sits behind a plug a user connects by
-  hand; a strict snap cannot write the systemd user unit `norite daemon install` writes; and the
-  microphone sits behind `audio-record`, the one Linux gate ADR 0034 names. Classic runs the client as
-  every other channel does, and is granted by a reviewer on the Snapcraft forum. If it is refused, this
-  milestone becomes the strict port, each of those four answered, and is re-planned rather than
-  shipped half-confined.
-
-  **Updates are the Store's.** A snap refreshes itself, so its daemon names no command and installs
-  nothing (ADR 0035 §4), and the service question is the snap's own: a snap may declare a user daemon,
-  which is the one place a package would start the service itself, and M23's rule says it must not
-  start unasked.
-
-  Done when: `snap install norite --classic` on a clean Ubuntu VM gives a client that signs in, joins a
-  voice channel and survives a Store refresh with its sign-in, its config and its service intact; and
-  `norite-server` installs its binary and documentation and sets up nothing.
+**Phase E ends here.** It ended at M37a, the Snap package, until 2026-12-01, when the author moved the snap
+after the native GUI: it is M78b now, and M37a is retired.
 
 #### Phase F — Presence, Deep Work, and the TUI foundation
 
@@ -3865,7 +3847,7 @@ when a constraint the terminal imposed is lifted.
   **Inherited from M24.** The GUI shows what `DAEMON_UPDATE` and `GET /@daemon/update` say: that a
   release is out, was installed, or was undone. M24 built the daemon's half and the terminal's.
 - **M78a — Flatpak package**: the GUI on Flathub, which takes graphical applications and so had nothing
-  to take before M78 ([ADR 0035](adr/0035-package-managers.md)). The questions are Snap's (M37a) in
+  to take before M78 ([ADR 0035](adr/0035-package-managers.md)). The questions are the snap's (M78b) in
   another sandbox: the config and state directories inside the sandbox, the keyring through the Secret
   portal, the daemon as a background process the Background portal allows, the microphone through
   PipeWire's portal, and push-to-talk through the `GlobalShortcuts` portal ADR 0034 already chose for
@@ -3878,6 +3860,62 @@ when a constraint the terminal imposed is lifted.
 
   Done when: the GUI installed from Flathub on a clean VM signs in, holds its session across a restart,
   and joins a voice channel with push-to-talk; and a Flatpak update leaves its sign-in and config intact.
+- **M78b — Snap package**: `norite` and `norite-server` in the Snap Store, the one channel
+  [ADR 0035](adr/0035-package-managers.md) held back. Both names were registered when that ADR landed,
+  so nobody else takes them. **It was M37a, at the end of Phase E, until 2026-12-01**, when the author
+  moved it after the native GUI, so that the client snap carries every program the client will have,
+  the GUI included, and the Store judges the confinement on what will ship. M37a is retired.
+
+  **The confinement is this milestone's first decision, and M37a's planning reopened it.** The entry
+  asked for classic: strict is a port, since it moves `$HOME`, and with it M3's state directory and M21's
+  config; the keyring sits behind a plug a user connects by hand; a strict snap cannot write the systemd
+  user unit `norite daemon install` writes; and the microphone sits behind `audio-record`, the one Linux
+  gate ADR 0034 names. If classic is refused, the milestone becomes the strict port, each of those four
+  answered, rather than shipping half-confined. What the planning found (2026-12-01, read and not yet
+  built):
+  - **The Store's classic policy names these reasons as unsupported.** Its review page (forum topic
+    1460; the current documentation needs a login and was not read) grants classic to compilers, IDEs,
+    shells, cloud and orchestration agents and similar, and lists among the unsupported reasons "access
+    to dot files in $HOME" and "difficulty making strict confinement work". The publisher is vetted too.
+    Classic is the unlikely outcome, and strict the likely one.
+  - **Classic changes nothing in the environment; strict does.** snapd's `userEnv` leaves `HOME` and
+    `XDG_RUNTIME_DIR` alone for classic, so PulseAudio, the session bus and the state directory are where
+    the code looks. Strict rewrites both.
+  - **Strict's home is versioned and copied at a refresh**, so a refresh token the daemon rotates after
+    the copy is lost, and the next revision presents a spent one, which M19's reuse detection answers by
+    revoking the device's sign-in. Strict state goes in `$SNAP_USER_COMMON`, which setting `XDG_STATE_HOME`
+    in the snap's environment does without a change to Go.
+  - **On Linux the service records a revision's path.** `os.Executable` is `/proc/self/exe`, resolved, so
+    `daemonctl.LocateDaemon` writes `/snap/norite/<revision>/…` into the unit, which stops starting once
+    snapd drops that revision, and the daemon's `program()` names the same file, so `watchReplaced`
+    watches one no refresh replaces. A classic snap's service names `/snap/norite/current`.
+  - **The updater does not know a snap.** A snap cannot install `/usr/lib/norite/packaged-by`, so
+    `packageManager` needs a row recognised by the path, and its wording is this milestone's: the entry
+    said the daemon "names no command", where `sudo snap refresh norite` is one somebody may want.
+  - **A refresh while a call is up** is snapd restarting the daemon, which cuts the call until M36 rejoins
+    it, unless the daemon `endure`s and starts the new revision itself when no call is up, as
+    `watchReplaced` does for every other package (rule 25).
+  - **M35's portal looks for `io.github.alexnex31.Norite.desktop`**, which snapd exports renamed and
+    `install.sh` never writes for a snap.
+  - **GoReleaser v2.18.2's `snapcrafts`** makes every build an app (the worker would be on `/snap/bin`),
+    has no `daemon-scope` key but `passthrough`, cannot template `publish` and has no `skip_upload`, so
+    ADR 0035 §5's skip-when-unset is a step of its own; it builds nothing in Docker and installs no
+    snapcraft, which `just release-dry-run` then needs or skips.
+  - **The server is a strict snap by nature**: `-config` reads a non-hidden `~/norite-instance` through
+    `home`, `/etc/norite` needs `system-files`, and a Postgres Unix socket is out of reach.
+  - **A strict snap confines the voice-worker on Linux** for its users, which the ledger's "The OS
+    confines nothing the voice-worker does" records as not built anywhere.
+
+  The planning's decisions, each with its alternatives, and the spike it put first (a hand-built strict
+  snap in an Ubuntu VM, before any code) are in its plan beside the repository, never committed.
+
+  **Updates are the Store's.** A snap refreshes itself, so its daemon installs nothing (ADR 0035 §4), and
+  the service question is the snap's own: a snap may declare a user daemon, which is the one place a
+  package would start the service itself, and M23's rule says it must not start unasked.
+
+  Done when: `snap install norite`, in the confinement the planning settles, on a clean Ubuntu VM gives a
+  client that signs in, joins a voice channel and survives a Store refresh with its sign-in, its config
+  and its service intact; and `norite-server` installs its binary and documentation and sets up nothing.
 - **M79 — GUI message rendering**: the virtualized message list, the allow-list markdown renderer
   reimplemented for Gio's immediate-mode primitives (the same allow-list as M43, including emoji-shortcode
   resolution, on a different rendering target). Done when: a long channel scrolls smoothly and renders the

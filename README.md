@@ -83,9 +83,8 @@ Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invi
   noise suppression, echo cancellation, mute and deafen, and you are heard when you speak or while you
   hold a push-to-talk key; a call lost without you leaving it comes back by itself, and everyone who speaks
   is heard, a weak connection lowering the call's bitrate rather than breaking it up.
-- **What comes next:** the end of Phase E (`M37` and `M37a`: an instance's choice to run without voice,
-  and a Snap package), then presence and the full-screen terminal client
-  (Phase F), then DMs, search, the native GUI and the rest of the [roadmap](docs/roadmap.md).
+- **What comes next:** presence and the full-screen terminal client (Phase F), then DMs, search, the
+  native GUI with its Flatpak and Snap packages, and the rest of the [roadmap](docs/roadmap.md).
 - **How stable it is:** pre-1.0. Releases follow [Semantic Versioning](docs/adr/0033-semver-release-progression.md),
   any `0.x` release may break compatibility with the one before, and no third party has reviewed the code
   yet.
