@@ -14,7 +14,7 @@ file describes the plan, not the progress.
 **Numbering, and why some milestones carry a letter.** `M<N>a` means "inserted after `M<N>`", and it exists
 so a milestone can be added at its dependency position without renumbering everything below it. The
 alternative was renumbering, and the cost is not the roadmap: `M18`, `M43`, `M72`, `M101` and two dozen
-others are referenced by number throughout `CLAUDE.md`, `docs/architecture.md`, thirty-one ADRs and a good
+others are referenced by number throughout `CLAUDE.md`, `docs/architecture.md`, the ADRs and a good
 many code comments, and the tags `m0`–`m11` would go on meaning what they meant regardless — so renumbering
 buys a clean sequence and pays for it with two schemes that disagree. A suffixed milestone is an ordinary
 milestone in every other respect: same scope discipline, same "done when", same place in the dependency
@@ -1934,6 +1934,10 @@ of this section.
   - **It has no release of its own.** `norite-voice` is in the client archive beside `norite-daemon`, it
     goes wherever the daemon goes, and the daemon's updater stages, smoke-runs and installs it with the
     other two.
+  - **What its reviews found.** Its `/security-sweep` found that the pipe's bounds do not confine an
+    exploited worker, which runs as the account, so M29 owes the decision on OS confinement. Its second
+    `/code-review` found that a call must end with the session's sign-in and not the gateway connection's,
+    which a sign-out made while the instance is unreachable never reached.
 - **M29 — Opus audio pipeline**: capture, encode, decode and playback in the voice-worker, with Opus in
   WebAssembly and no cgo ([ADR 0036](adr/0036-opus-in-webassembly.md)); the entry named `hraban/opus` (cgo)
   until planning.
@@ -2121,6 +2125,9 @@ of this section.
     spoke, which the manual pass found in two VMs whose loopback delay wanders: with everything on, the
     echo was 17 to 21 dB below what was played where AEC and RNNoise left it 92 dB below. From no gain it
     is 59 to 81, and `TestAGC2StartsFromNoGain` holds it in a room whose delay jumps.
+  - **The pass also found the help naming keys `norite config` refuses**: `voice.echo_cancellation` where
+    the verbs take `shared.voice.echo_cancellation`. The help and the warnings now name them as the verbs
+    do.
   - **The manual pass ran in two VMs only.** A real room, with real speakers and a microphone, has not
     been walked.
 - **M31 — Adaptive bitrate and congestion control**: the SFU's transport-wide (TWCC) feedback wired into
@@ -2897,7 +2904,8 @@ of this section.
     the last second and the SFU over those of the last five, so in a conversation, where two or three of
     four speak in any second, the listener's line vanished while the room was lowered for it, or said 43
     kbps a voice at the 32 kbps floor. Both count over `voiceproto.VoicesHold` now
-    (`TestTheStatusCountsTheVoicesTheSFUShares`, on a model whose speakers talk in sentences).
+    (`TestTheStatusCountsTheVoicesTheSFUShares`, on a model whose speakers talk in sentences). Windows
+    was not walked.
   - **What it costs**: one slow listener lowers the whole room, to 32 kbps a voice at worst, and the
     security ledger says what a hostile one can do with that. From the floor, a lifted limit is found in
     about 17 s in the model and 10.5 s in the pass, where the plan hoped for ten: the climb is held to what arrives, which is what
