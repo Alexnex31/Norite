@@ -169,8 +169,10 @@ And on voice signaling, from M33:
 - **Testing:**
   - **Backend:** `voice_gateway_test.go`'s `newVoiceFixture` plays the daemon with a raw gateway client and
     the worker with `voicetest`'s Pion client, against real Postgres. `droppedSaying` asserts the reason an
-    end gave, whole. The coordinator stages a race with `beforeReplace` and `beforeProvision`, the two
-    moments of a join another can land between.
+    end gave, whole. The coordinator stages a race with its four hooks, the moments of a join another can
+    land between: `beforeReplace`, `afterDeviceRead` inside the replacing, `beforeProvision` and
+    `beforeEstablish`. `recordingSFU` keeps each end the coordinator asks for and its reason, and
+    `joinOn` joins from a device the test names.
   - **Daemon:** `gateway_test.go`'s `fakeLink` plays the gateway connection.
   - **Manual pass:** QEMU's user networking hands the host a guest's packets from loopback, which the SFU
     refuses. So a pass in such a guest goes through TURN: the SFU on the docker bridge's address, announced

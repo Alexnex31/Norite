@@ -86,6 +86,10 @@ var beforeReplace func()
 // under the lock, where an older join establishing in between is staged.
 var afterDeviceRead func()
 
+// beforeEstablish is the same between a join's record and its establishing, where a newer join of the
+// device finding its row is staged.
+var beforeEstablish func()
+
 // endWithin bounds an end the gateway asks for from a goroutine of its own.
 const endWithin = 10 * time.Second
 
@@ -377,6 +381,10 @@ func (c *Coordinator) Join(
 			code = gatewayproto.VoiceUnavailable
 		}
 		return refuse(code)
+	}
+
+	if beforeEstablish != nil {
+		beforeEstablish()
 	}
 
 	// Ended while it was under way: by its session going, a leave, or a re-check finding the right gone.
@@ -681,11 +689,14 @@ func (c *Coordinator) forgetLocked(cl *call) {
 // refuses is decided before anything is canceled or taken, so a refused join leaves the books as it found
 // them (Phase E's /code-review).
 //
-// What this process holds of the device's is found in its books, under the lock, and never through the
-// rows: an older join under way is canceled, since its row may not be written yet, and one that recorded
-// and established after the rows were read is in neither (Phase E's second /code-review). The rows end
-// what the books do not hold: another replica's calls, and a row its call outlived. The ends run at once,
-// since one that says why waits a moment for the reason to leave, and this is on the join's path.
+// What this process holds of the device's is found in its books, under the lock: an older join under way
+// is canceled, since its row may not be written yet, and an older call is taken and ended, since one that
+// recorded and established after the rows were read is in neither (Phase E's second /code-review). The
+// rows end every other connection they name: another replica's calls, a row its call outlived, and an
+// older join that has recorded its row, which is ended now rather than when it ends itself, so that its
+// connection no longer holds the account's place in the room as this one provisions (Phase E's third
+// /code-review). The ends run at once, since one that says why waits a moment for the reason to leave, and
+// this is on the join's path.
 func (c *Coordinator) replace(ctx context.Context, joining *call) bool {
 	rows, err := c.q.ListVoiceStatesOfDevice(ctx, db.ListVoiceStatesOfDeviceParams{
 		UserID: int64(joining.user), DeviceID: joining.device,
@@ -706,13 +717,11 @@ func (c *Coordinator) replace(ctx context.Context, joining *call) bool {
 	ending := map[*call]string{}
 	c.mu.Lock()
 	same := c.onDevice[device{joining.user, joining.device}]
-	here := make(map[snowflake.ID]bool, len(same))
 	for o := range same {
 		if o != joining && o.conn > joining.conn {
 			c.mu.Unlock()
 			return false
 		}
-		here[o.conn] = true
 	}
 	for o := range same {
 		switch {
@@ -725,15 +734,20 @@ func (c *Coordinator) replace(ctx context.Context, joining *call) bool {
 			delete(c.calls, o.session)
 			c.forgetLocked(o)
 			// The session's own call ends saying nothing, as a leave does.
-			ending[o] = endedReplaced
+			why := endedReplaced
 			if o.session == joining.session {
-				ending[o] = ""
+				why = ""
 			}
+			ending[o] = why
 		}
 	}
 	c.mu.Unlock()
+	taken := make(map[snowflake.ID]bool, len(ending))
+	for o := range ending {
+		taken[o.conn] = true
+	}
 	for _, r := range rows {
-		if !here[snowflake.ID(r.ConnectionID)] {
+		if !taken[snowflake.ID(r.ConnectionID)] {
 			ending[&call{conn: snowflake.ID(r.ConnectionID), guild: snowflake.ID(r.GuildID),
 				channel: snowflake.ID(r.ChannelID), user: snowflake.ID(r.UserID)}] = endedReplaced
 		}

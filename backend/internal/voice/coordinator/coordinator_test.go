@@ -152,6 +152,15 @@ func (f *fixture) join(t *testing.T, user snowflake.ID, session string, sdp stri
 	})
 }
 
+// joinOn joins the fixture's channel as the member, from a session of the device named.
+func (f *fixture) joinOn(t *testing.T, session, device, sdp string) (string, any) {
+	t.Helper()
+	ch, no := f.channel.String(), false
+	return f.c.Join(f.ctx, f.member, session, device, gatewayproto.VoiceStateUpdate{
+		Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no,
+	})
+}
+
 // update sends the session's update for channel.
 func (f *fixture) update(user snowflake.ID, session string, channel snowflake.ID, mute, deaf bool) {
 	ch := channel.String()
@@ -370,9 +379,7 @@ func TestAnOlderJoinOfTheDeviceEndsNothingOfANewerOne(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeReplace = nil })
 	join := func(session, sdp string) string {
-		ch, no := f.channel.String(), false
-		event, _ := f.c.Join(f.ctx, f.member, session, "one-device", gatewayproto.VoiceStateUpdate{
-			Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+		event, _ := f.joinOn(t, session, "one-device", sdp)
 		return event
 	}
 	old := make(chan string, 1)
@@ -405,9 +412,7 @@ func TestAJoinUnderWayOnAnotherSessionOfTheDeviceIsReplaced(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeProvision = nil })
 	join := func(session, sdp string) string {
-		ch, no := f.channel.String(), false
-		event, _ := f.c.Join(f.ctx, f.member, session, "one-device", gatewayproto.VoiceStateUpdate{
-			Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+		event, _ := f.joinOn(t, session, "one-device", sdp)
 		return event
 	}
 	old := make(chan string, 1)
@@ -520,9 +525,7 @@ func TestAnOlderJoinEndsNothingOfANewerOneUnderWay(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeReplace, beforeProvision = nil, nil })
 	join := func(session, sdp string) string {
-		ch, no := f.channel.String(), false
-		event, _ := f.c.Join(f.ctx, f.member, session, "one-device", gatewayproto.VoiceStateUpdate{
-			Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+		event, _ := f.joinOn(t, session, "one-device", sdp)
 		return event
 	}
 	old, fresh := make(chan string, 1), make(chan string, 1)
@@ -559,9 +562,7 @@ func TestAnOlderJoinEstablishingDuringANewerOnesReplacingIsEnded(t *testing.T) {
 		payload any
 	}
 	join := func(session, sdp string) reply {
-		ch, no := f.channel.String(), false
-		event, payload := f.c.Join(f.ctx, f.member, session, "one-device", gatewayproto.VoiceStateUpdate{
-			Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+		event, payload := f.joinOn(t, session, "one-device", sdp)
 		return reply{event, payload}
 	}
 	old, fresh := make(chan reply, 1), make(chan reply, 1)
@@ -602,6 +603,41 @@ func TestAJoinEndsARowItsCallOutlived(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT count(*) FROM voice_states WHERE connection_id = $1`,
 		int64(stale)).Scan(&n))
 	assert.Zero(t, n, "the stale row stayed")
+}
+
+// An older join of the device's that has recorded its row and not yet established is ended by a newer one
+// before the newer one provisions, as its row says, not only canceled to end itself later: until it does,
+// its connection counts against the account's place in the room, which a third machine of the account then
+// finds full (Phase E's third /code-review). The older join is held between its record and its
+// establishing.
+func TestARecordedOlderJoinIsEndedBeforeTheNewerProvisions(t *testing.T) {
+	f := newFixture(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	beforeEstablish = func() {
+		if first.CompareAndSwap(false, true) {
+			close(held)
+			<-release
+		}
+	}
+	t.Cleanup(func() { beforeEstablish = nil })
+	old := make(chan string, 1)
+	sdp := f.offer(t)
+	go func() {
+		event, _ := f.joinOn(t, "old", "one-device", sdp)
+		old <- event
+	}()
+	<-held
+	f.c.mu.Lock()
+	oldConn := f.c.joining["old"].conn
+	f.c.mu.Unlock()
+	event, payload := f.joinOn(t, "new", "one-device", f.offer(t))
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+	assert.Equal(t, []string{endedReplaced}, f.sfu.endsOf(oldConn),
+		"the older join's connection was not ended before the newer one provisioned")
+	close(release)
+	assert.Equal(t, gatewayproto.EventVoiceJoinRefused, <-old)
+	require.Eventually(t, func() bool { return f.rows(t) == 1 }, 5*time.Second, 10*time.Millisecond)
 }
 
 // A connection the SFU closes while its join is still under way ends the join, which removes what it
