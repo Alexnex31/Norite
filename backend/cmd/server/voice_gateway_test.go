@@ -23,6 +23,7 @@ import (
 	"github.com/Alexnex31/Norite/backend/internal/dispatch"
 	"github.com/Alexnex31/Norite/backend/internal/gateway"
 	"github.com/Alexnex31/Norite/backend/internal/guilds"
+	"github.com/Alexnex31/Norite/backend/internal/instance"
 	"github.com/Alexnex31/Norite/backend/internal/platform/ratelimit"
 	"github.com/Alexnex31/Norite/backend/internal/platform/snowflake"
 	"github.com/Alexnex31/Norite/backend/internal/reports"
@@ -436,12 +437,14 @@ func TestUserLimitRefusesTheAccountPastIt(t *testing.T) {
 	assert.Contains(t, string(raw), `"full"`)
 }
 
-// An instance with no voice server answers every join voice_disabled, and a leave nothing.
+// An instance with no voice server answers every join voice_disabled, and a leave nothing; its HELLO said
+// so before any join (M37).
 func TestAnInstanceWithoutVoiceRefusesJoins(t *testing.T) {
 	f := newGuildFixture(t)
-	url, _ := customGateway(t, f, func(*gateway.Options) {})
+	url, server := customGateway(t, f, func(*gateway.Options) {})
+	assert.False(t, server.Features().Voice)
 	gw := dialGateway(t, url, nil)
-	gw.hello()
+	assert.Equal(t, []string{}, gw.hello().Features)
 	gw.identify(f.memberToken, "dev")
 	gw.ready()
 	gw.send(gatewayproto.OpVoiceStateUpdate, map[string]any{"channel_id": nil})
@@ -450,6 +453,36 @@ func TestAnInstanceWithoutVoiceRefusesJoins(t *testing.T) {
 	typ, raw := gw.join("1", "q", "v=0")
 	require.Equal(t, gatewayproto.EventVoiceJoinRefused, typ)
 	assert.JSONEq(t, `{"nonce":"q","channel_id":"1","code":"voice_disabled"}`, string(raw))
+}
+
+// An instance with a voice server says so in HELLO, to every connection and before IDENTIFY (M37).
+func TestAnInstanceWithVoiceSaysSoInHello(t *testing.T) {
+	f := newVoiceFixture(t, nil)
+	assert.True(t, f.gw.Features().Voice)
+	gw := dialGateway(t, f.url, nil)
+	assert.Equal(t, []string{gatewayproto.FeatureVoice}, gw.hello().Features)
+}
+
+// HELLO's feature vocabulary is gatewayproto's constants and the contract's enum, equal both ways, as the
+// scopes are (M15): a feature the contract lacks makes every HELLO invalid, and one only the contract names
+// is one no server can say.
+func TestTheFeatureVocabularyMatchesTheContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "gateway-events.schema.json"))
+	require.NoError(t, err)
+	var doc struct {
+		Defs map[string]struct {
+			Properties map[string]struct {
+				Properties map[string]struct {
+					Items struct {
+						Enum []string `json:"enum"`
+					} `json:"items"`
+				} `json:"properties"`
+			} `json:"properties"`
+		} `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	assert.ElementsMatch(t, instance.Features{Voice: true}.Wire(),
+		doc.Defs["Hello"].Properties["d"].Properties["features"].Items.Enum)
 }
 
 // The listing a client starts from sends what VoiceState declares, every field present.

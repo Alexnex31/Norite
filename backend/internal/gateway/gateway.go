@@ -36,6 +36,7 @@ import (
 	"github.com/Alexnex31/Norite/backend/internal/auth"
 	"github.com/Alexnex31/Norite/backend/internal/dispatch"
 	"github.com/Alexnex31/Norite/backend/internal/guilds"
+	"github.com/Alexnex31/Norite/backend/internal/instance"
 	"github.com/Alexnex31/Norite/backend/internal/platform/events"
 	"github.com/Alexnex31/Norite/backend/internal/platform/httpx"
 	"github.com/Alexnex31/Norite/backend/internal/platform/logging"
@@ -177,6 +178,7 @@ const (
 // Server accepts and holds gateway connections.
 type Server struct {
 	opts            Options
+	features        instance.Features
 	identifyLimiter *ratelimit.Limiter
 	frameLimiter    *ratelimit.Limiter
 
@@ -250,6 +252,7 @@ func New(opts Options) (*Server, error) {
 
 	s := &Server{
 		opts:            opts,
+		features:        instance.Features{Voice: opts.Voice != nil},
 		identifyLimiter: identifyLimiter,
 		frameLimiter:    frameLimiter,
 		conns:           map[*conn]struct{}{},
@@ -271,6 +274,11 @@ func New(opts Options) (*Server, error) {
 	}
 	return s, nil
 }
+
+// Features is what the instance runs, as HELLO says it. Built from whether this server has a voice server,
+// which is what decides a join, so the HELLO a client reads and the answer its join gets agree by
+// construction, and anything else that decides from the features reads them here (M37).
+func (s *Server) Features() instance.Features { return s.features }
 
 // ServeHTTP upgrades GET /gateway and runs the connection until it ends.
 //

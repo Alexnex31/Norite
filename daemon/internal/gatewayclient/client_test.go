@@ -181,6 +181,7 @@ func (c *fakeConn) send(op gatewayproto.Opcode, d any, s *int64, eventType *stri
 func (c *fakeConn) hello(serverTime time.Time, version string, interval time.Duration) {
 	c.send(gatewayproto.OpHello, gatewayproto.Hello{
 		HeartbeatInterval: interval.Milliseconds(), ServerTime: serverTime, Version: version,
+		Features: []string{gatewayproto.FeatureVoice},
 	}, nil, nil)
 }
 
@@ -884,6 +885,7 @@ func TestAnAbsurdHeartbeatIntervalIsRefusedNotFatal(t *testing.T) {
 	c := h.g.next()
 	c.send(gatewayproto.OpHello, map[string]any{
 		"heartbeat_interval": int64(1e13), "server_time": time.Now(), "version": gatewayproto.DevVersion,
+		"features": []string{},
 	}, nil, nil)
 	assert.NotEqual(t, websocket.StatusNormalClosure, c.closedWith())
 	assert.Contains(t, h.logs.String(), "heartbeat interval")

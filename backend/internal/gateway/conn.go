@@ -134,6 +134,7 @@ func (c *conn) serve(ctx context.Context) {
 		HeartbeatInterval: c.srv.opts.HeartbeatInterval.Milliseconds(),
 		ServerTime:        c.srv.opts.Now().UTC(),
 		Version:           c.srv.opts.Version,
+		Features:          c.srv.features.Wire(),
 	})
 
 	frameKey := "conn:" + strconv.FormatUint(c.id, 10)
