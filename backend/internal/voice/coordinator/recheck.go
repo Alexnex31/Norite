@@ -37,7 +37,7 @@ func (c *Coordinator) onRecheck(payload []byte) {
 func (c *Coordinator) requestRecheck(guildID snowflake.ID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.inGuild[guildID] == 0 {
+	if c.closed || len(c.inGuild[guildID]) == 0 {
 		return
 	}
 	if st := c.rechecks[guildID]; st != nil {
@@ -67,13 +67,9 @@ func (c *Coordinator) requestRecheck(guildID snowflake.ID) {
 func (c *Coordinator) local(guildID snowflake.ID) []*call {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var out []*call
-	for _, set := range []map[string]*call{c.calls, c.joining} {
-		for _, cl := range set {
-			if cl.guild == guildID {
-				out = append(out, cl)
-			}
-		}
+	out := make([]*call, 0, len(c.inGuild[guildID]))
+	for cl := range c.inGuild[guildID] {
+		out = append(out, cl)
 	}
 	return out
 }
@@ -211,24 +207,23 @@ func (c *Coordinator) updateRights(ctx context.Context, guildID snowflake.ID, sp
 	}
 	c.mu.Unlock()
 	users := make([]snowflake.ID, 0, len(speaks))
+	conns := make([]int64, 0, len(speaks))
 	held := make(map[snowflake.ID]bool, len(speaks))
 	for cl, speak := range speaks {
 		users = append(users, cl.user)
+		conns = append(conns, int64(cl.conn))
 		held[cl.conn] = speak
 	}
 	flags, err := memberFlags(ctx, c.q, guildID, users)
 	if err != nil {
 		return err
 	}
-	rows, err := c.q.ListVoiceStatesInGuild(ctx, int64(guildID))
+	rows, err := c.q.ListVoiceStatesOfConnections(ctx, conns)
 	if err != nil {
 		return err
 	}
 	for _, r := range rows {
-		speak, ok := held[snowflake.ID(r.ConnectionID)]
-		if !ok {
-			continue
-		}
+		speak := held[snowflake.ID(r.ConnectionID)]
 		user := snowflake.ID(r.UserID)
 		f, suppress := flags[user], !speak
 		if r.Mute == f.mute && r.Deaf == f.deaf && r.Suppress == suppress {

@@ -148,6 +148,32 @@ func TestTheFanOutsRoleReadCannotScanTheWholeGuild(t *testing.T) {
 	removed, filters = plans[0].Plan.filtered()
 	require.Zero(t, removed,
 		"the voice flags read's generic plan discards rows through a filter %v: it is scanning the guild", filters)
+
+	// And the rows of the calls its process holds, by connection, never the guild's every call, which grows
+	// with what other replicas hold (Phase E's /code-review): a thousand calls in the guild, three asked for.
+	f.exec(ctx, `INSERT INTO voice_states (connection_id, guild_id, channel_id, user_id, session_id, device_id)
+	             SELECT $1::bigint + 40000 + i, $2, $1::bigint + 30000 + (i % 400) + 1, $1::bigint + i, 's' || i, 'd' || i
+	             FROM generate_series(1, 1000) i`, base, int64(big))
+	f.exec(ctx, `ANALYZE voice_states`)
+	conns := []int64{base + 40000 + 10, base + 40000 + 500, base + 40000 + 990}
+	states, err := q.ListVoiceStatesOfConnections(ctx, conns)
+	require.NoError(t, err)
+	require.Len(t, states, 3)
+	var statesStmt string
+	require.NoError(t, conn.QueryRow(ctx,
+		`SELECT name FROM pg_prepared_statements WHERE statement LIKE $1`, "%-- name: ListVoiceStatesOfConnections :%",
+	).Scan(&statesStmt), "pgx prepared ListVoiceStatesOfConnections on this connection")
+	require.NoError(t, conn.QueryRow(ctx,
+		`EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE `+pgx.Identifier{statesStmt}.Sanitize()+
+			fmt.Sprintf(`('{%d,%d,%d}'::bigint[])`, conns[0], conns[1], conns[2]),
+	).Scan(&raw))
+	plans = nil
+	require.NoError(t, json.Unmarshal(raw, &plans))
+	require.Contains(t, string(raw), "$1", "the plan examined is the generic one")
+	removed, filters = plans[0].Plan.filtered()
+	require.Zero(t, removed,
+		"the voice states read's generic plan discards rows through a filter %v: it is scanning the guild", filters)
+	require.NotContains(t, string(raw), "Seq Scan", "the voice states read scans the table: %s", raw)
 }
 
 type fanOutPlanNode struct {

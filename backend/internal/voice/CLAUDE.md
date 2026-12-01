@@ -125,7 +125,11 @@ And on voice signaling, from M33:
   - a join waits for the previous call's leave (`Voice.last`).
 - **The device's newest join wins**, by its connection id, which is minted as the join starts. A join
   cancels the device's older joins under way and ends its older calls; one that finds a newer join or call
-  of the device ends nothing and is refused.
+  of the device, or cannot read the device's calls, ends nothing and is refused. It reads all of that
+  before it cancels or takes anything, so a refused join leaves the books as it found them (Phase E's
+  `/code-review`). The coordinator's books are indexed by guild, connection and device (`inGuild`,
+  `byConn`, `onDevice`), each kept from `register` to `forgetLocked`, so nothing on a join's or a close's
+  path walks every call the process holds.
 - **The account's own `VOICE_STATE_UPDATE` can precede the reply it follows**, which goes straight to the
   session while the update goes through the bus. So the signaler keeps them while a join waits
   (`Gateway.early`), and they win over the reply's rights. A join a re-check saw before its row existed

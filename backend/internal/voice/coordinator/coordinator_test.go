@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestMain(m *testing.M) { dbtest.Main(m) }
 
 type fixture struct {
 	c     *Coordinator
-	sfu   *voice.SFU
+	sfu   *recordingSFU
 	pool  *pgxpool.Pool
 	ctx   context.Context
 	ids   *snowflake.Generator
@@ -65,10 +66,11 @@ func newFixture(t *testing.T) *fixture {
 
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	require.NoError(t, err)
-	sfu, err := voice.New(voice.Options{Conn: conn, Loopback: true, Version: gatewayproto.DevVersion,
+	inner, err := voice.New(voice.Options{Conn: conn, Loopback: true, Version: gatewayproto.DevVersion,
 		Logger: zerolog.Nop()})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = sfu.Close() })
+	t.Cleanup(func() { _ = inner.Close() })
+	sfu := &recordingSFU{SFU: inner}
 
 	// No bus: the tests deliver re-checks themselves, so they know when one has been taken.
 	c, err := New(Options{Pool: pool, SFU: sfu, IDs: ids, Events: dispatch.NewPublisher(nil, nil),
@@ -98,6 +100,30 @@ func newFixture(t *testing.T) *fixture {
 			int64(f.guild), int64(u))
 	}
 	return f
+}
+
+// recordingSFU is the real SFU, keeping each end the coordinator asks of a connection and its reason.
+type recordingSFU struct {
+	*voice.SFU
+	mu     sync.Mutex
+	evicts map[snowflake.ID][]string
+}
+
+func (s *recordingSFU) EvictConnection(ctx context.Context, conn snowflake.ID, reason string) error {
+	s.mu.Lock()
+	if s.evicts == nil {
+		s.evicts = map[snowflake.ID][]string{}
+	}
+	s.evicts[conn] = append(s.evicts[conn], reason)
+	s.mu.Unlock()
+	return s.SFU.EvictConnection(ctx, conn, reason)
+}
+
+// endsOf is the reasons each end of conn gave, in the order asked.
+func (s *recordingSFU) endsOf(conn snowflake.ID) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.evicts[conn]...)
 }
 
 func (f *fixture) exec(t *testing.T, sql string, args ...any) {
@@ -233,7 +259,16 @@ func TestASessionEndedMidJoinLeavesNoCall(t *testing.T) {
 	f.c.mu.Lock()
 	defer f.c.mu.Unlock()
 	assert.Empty(t, f.c.calls)
+	f.assertNoBooksLocked(t)
+}
+
+// assertNoBooksLocked asserts that no index of the coordinator's still holds a call, with its lock held: a
+// call forgotten in one is a guild re-checked for nothing, a close or a replacing that finds a call gone.
+func (f *fixture) assertNoBooksLocked(t *testing.T) {
+	t.Helper()
 	assert.Empty(t, f.c.inGuild, "the guild still counts a call this process does not hold")
+	assert.Empty(t, f.c.byConn, "a connection still names a call this process does not hold")
+	assert.Empty(t, f.c.onDevice, "a device still names a call this process does not hold")
 }
 
 // A re-check of a guild with no call here reads nothing, and re-checks of a guild coalesce.
@@ -388,6 +423,151 @@ func TestAJoinUnderWayOnAnotherSessionOfTheDeviceIsReplaced(t *testing.T) {
 	assert.Contains(t, f.c.calls, "new")
 }
 
+// A session joining again ends the call it holds once, saying nothing, as a leave does. Its own call was
+// also read back from its row and ended a second time, saying it was replaced, and the two ends raced to
+// tell the client why (Phase E's /code-review).
+func TestASessionJoiningAgainEndsItsCallOnce(t *testing.T) {
+	f := newFixture(t)
+	event, payload := f.join(t, f.member, "s1", f.offer(t))
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+	first := payload.(gatewayproto.VoiceServer).ConnectionID
+	event, payload = f.join(t, f.member, "s1", f.offer(t))
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+	conn, err := snowflake.Parse(first)
+	require.NoError(t, err)
+	assert.Equal(t, []string{""}, f.sfu.endsOf(conn), "the session's previous call was not ended once, saying nothing")
+	assert.Equal(t, 1, f.rows(t))
+}
+
+// heldCall is the session's established call, read under the coordinator's lock.
+func (f *fixture) heldCall(session string) *call {
+	f.c.mu.Lock()
+	defer f.c.mu.Unlock()
+	return f.c.calls[session]
+}
+
+// A join that finds a newer call of its device's on another replica is refused, and leaves the call its
+// session holds as it was: held, recorded and not ended. It took that call off the books before it looked,
+// and then refused, so the call was never ended and its row stayed listed until the next start (Phase E's
+// /code-review). The other replica's call is a row written while the join is held before its replacing.
+func TestAJoinReplacedElsewhereLeavesItsSessionsCall(t *testing.T) {
+	f := newFixture(t)
+	event, payload := f.join(t, f.member, "s1", f.offer(t))
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+	held := f.heldCall("s1")
+	require.NotNil(t, held)
+	sdp := f.offer(t)
+	beforeReplace = func() {
+		f.exec(t, `INSERT INTO voice_states (connection_id, guild_id, channel_id, user_id, session_id, device_id)
+		           VALUES ($1,$2,$3,$4,'elsewhere','device-s1')`, int64(f.ids.MustNext()), int64(f.guild),
+			int64(f.channel), int64(f.member))
+	}
+	t.Cleanup(func() { beforeReplace = nil })
+	event, payload = f.join(t, f.member, "s1", sdp)
+	require.Equal(t, gatewayproto.EventVoiceJoinRefused, event, "%+v", payload)
+	assert.Equal(t, gatewayproto.VoiceUnavailable, payload.(gatewayproto.VoiceJoinRefused).Code)
+	assert.Same(t, held, f.heldCall("s1"), "the refused join took its session's call off the books")
+	assert.Empty(t, f.sfu.endsOf(held.conn), "the refused join ended its session's call")
+	assert.Equal(t, 2, f.rows(t))
+}
+
+// A join that cannot read its device's calls is refused before it ends or cancels anything: going on would
+// leave an older call up beside the new one, or end a newer one on another replica. The read fails on a
+// context canceled while the join is held before its replacing.
+func TestAJoinThatCannotReadItsDevicesCallsEndsNothing(t *testing.T) {
+	f := newFixture(t)
+	event, payload := f.join(t, f.member, "s1", f.offer(t))
+	require.Equal(t, gatewayproto.EventVoiceServerUpdate, event, "%+v", payload)
+	held := f.heldCall("s1")
+	require.NotNil(t, held)
+	sdp := f.offer(t)
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	beforeReplace = cancel
+	t.Cleanup(func() { beforeReplace = nil })
+	ch, no := f.channel.String(), false
+	event, payload = f.c.Join(ctx, f.member, "s1", "device-s1", gatewayproto.VoiceStateUpdate{
+		Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+	require.Equal(t, gatewayproto.EventVoiceJoinRefused, event, "%+v", payload)
+	assert.Equal(t, gatewayproto.VoiceUnavailable, payload.(gatewayproto.VoiceJoinRefused).Code)
+	assert.Same(t, held, f.heldCall("s1"), "the refused join took its session's call off the books")
+	assert.Empty(t, f.sfu.endsOf(held.conn), "the refused join ended its session's call")
+	assert.Equal(t, 1, f.rows(t))
+}
+
+// An older join of the device's that reaches its replacing while a newer one is under way, with no row yet
+// for the read of the device's calls to find, ends nothing of it and is refused: what this process holds
+// answers what the database cannot yet. The older join is held before its replacing, the newer before its
+// provision, past its own replacing.
+func TestAnOlderJoinEndsNothingOfANewerOneUnderWay(t *testing.T) {
+	f := newFixture(t)
+	older, newer := f.offer(t), f.offer(t)
+	heldOld, releaseOld := make(chan struct{}), make(chan struct{})
+	heldNew, releaseNew := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	beforeReplace = func() {
+		if first.CompareAndSwap(false, true) {
+			close(heldOld)
+			<-releaseOld
+		}
+	}
+	var firstProvision atomic.Bool
+	beforeProvision = func() {
+		if firstProvision.CompareAndSwap(false, true) {
+			close(heldNew)
+			<-releaseNew
+		}
+	}
+	t.Cleanup(func() { beforeReplace, beforeProvision = nil, nil })
+	join := func(session, sdp string) string {
+		ch, no := f.channel.String(), false
+		event, _ := f.c.Join(f.ctx, f.member, session, "one-device", gatewayproto.VoiceStateUpdate{
+			Nonce: "n", ChannelID: &ch, Offer: sdp, SupportsVideo: &no, SelfMute: &no, SelfDeaf: &no})
+		return event
+	}
+	old, fresh := make(chan string, 1), make(chan string, 1)
+	go func() { old <- join("old", older) }()
+	<-heldOld
+	go func() { fresh <- join("new", newer) }()
+	<-heldNew
+	close(releaseOld)
+	assert.Equal(t, gatewayproto.EventVoiceJoinRefused, <-old, "the older join established a call")
+	close(releaseNew)
+	assert.Equal(t, gatewayproto.EventVoiceServerUpdate, <-fresh, "the older join ended the newer one")
+	assert.Equal(t, 1, f.rows(t))
+}
+
+// A connection the SFU closes while its join is still under way ends the join, which removes what it
+// recorded rather than leave a call nobody holds. Staged with the join held before its provision.
+func TestAConnectionClosedMidJoinLeavesNoCall(t *testing.T) {
+	f := newFixture(t)
+	sdp := f.offer(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	beforeProvision = func() {
+		close(held)
+		<-release
+	}
+	t.Cleanup(func() { beforeProvision = nil })
+	done := make(chan string, 1)
+	go func() {
+		event, _ := f.join(t, f.member, "s1", sdp)
+		done <- event
+	}()
+	<-held
+	f.c.mu.Lock()
+	conn := f.c.joining["s1"].conn
+	f.c.mu.Unlock()
+	f.c.ConnectionClosed(conn)
+	close(release)
+	assert.Equal(t, gatewayproto.EventVoiceJoinRefused, <-done)
+	require.Eventually(t, func() bool { return f.rows(t) == 0 }, 5*time.Second, 10*time.Millisecond)
+	f.c.mu.Lock()
+	defer f.c.mu.Unlock()
+	assert.Empty(t, f.c.calls)
+	assert.Empty(t, f.c.joining)
+	f.assertNoBooksLocked(t)
+}
+
 // A full channel is refused before the join's budget is charged: somebody retrying until a place frees is
 // never rate limited out of it (M33's /code-review).
 func TestAFullChannelSpendsNoBudget(t *testing.T) {
@@ -445,7 +625,7 @@ func TestAConnectionTheSFUClosesEndsItsCall(t *testing.T) {
 	f.c.mu.Lock()
 	defer f.c.mu.Unlock()
 	assert.Empty(t, f.c.calls)
-	assert.Empty(t, f.c.inGuild)
+	f.assertNoBooksLocked(t)
 }
 
 // An update reaches the call its own session holds and nothing else: another session's update, one for

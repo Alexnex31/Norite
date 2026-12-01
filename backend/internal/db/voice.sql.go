@@ -233,14 +233,15 @@ func (q *Queries) ListVoiceStatesInChannel(ctx context.Context, channelID int64)
 	return items, nil
 }
 
-const listVoiceStatesInGuild = `-- name: ListVoiceStatesInGuild :many
-SELECT connection_id, guild_id, channel_id, user_id, session_id, device_id, mute, deaf, suppress, supports_video, created_at, self_mute, self_deaf FROM voice_states WHERE guild_id = $1 ORDER BY connection_id
+const listVoiceStatesOfConnections = `-- name: ListVoiceStatesOfConnections :many
+SELECT connection_id, guild_id, channel_id, user_id, session_id, device_id, mute, deaf, suppress, supports_video, created_at, self_mute, self_deaf FROM voice_states WHERE connection_id = ANY($1::bigint[]) ORDER BY connection_id
 `
 
-// The guild's connections, for the voice re-check. Bounded by its voice channels times the SFU's
-// participants per room.
-func (q *Queries) ListVoiceStatesInGuild(ctx context.Context, guildID int64) ([]VoiceState, error) {
-	rows, err := q.db.Query(ctx, listVoiceStatesInGuild, guildID)
+// The rows of the connections given, for the voice re-check: those its process holds, by the primary key,
+// rather than every row of the guild, which grows with the calls other replicas hold (Phase E's
+// /code-review).
+func (q *Queries) ListVoiceStatesOfConnections(ctx context.Context, connectionIds []int64) ([]VoiceState, error) {
+	rows, err := q.db.Query(ctx, listVoiceStatesOfConnections, connectionIds)
 	if err != nil {
 		return nil, err
 	}

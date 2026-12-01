@@ -1176,9 +1176,10 @@ type Querier interface {
 	// A channel's participants, oldest first. Bounded by the SFU's participants per room, which is what a
 	// row stands for.
 	ListVoiceStatesInChannel(ctx context.Context, channelID int64) ([]VoiceState, error)
-	// The guild's connections, for the voice re-check. Bounded by its voice channels times the SFU's
-	// participants per room.
-	ListVoiceStatesInGuild(ctx context.Context, guildID int64) ([]VoiceState, error)
+	// The rows of the connections given, for the voice re-check: those its process holds, by the primary key,
+	// rather than every row of the guild, which grows with the calls other replicas hold (Phase E's
+	// /code-review).
+	ListVoiceStatesOfConnections(ctx context.Context, connectionIds []int64) ([]VoiceState, error)
 	// The connections an account holds from one device, which a join from that device replaces.
 	ListVoiceStatesOfDevice(ctx context.Context, arg ListVoiceStatesOfDeviceParams) ([]VoiceState, error)
 	// Serializes everything that changes how many guilds one account owns or is in, three callers since M20a:
