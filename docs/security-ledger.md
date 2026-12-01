@@ -2318,6 +2318,20 @@ carries the condition that would reopen it.
 - **Reopens if**: the worker gains a way to dial that is not the agent's, or a request it sends to a TURN
   server carries anything a service on a LAN would act on.
 
+### A join can pass a `user_limit` lowered while it was under way
+- **Raised**: Phase E's `/code-review`, before `v0.2.0`
+- **Verdict**: accepted risk
+- **Why**: `recordLocked` counts the channel's accounts again under its advisory lock, against the channel
+  row `Join` read before anything was locked. That lock orders joins against each other, which is what it
+  is for, and not against an edit of the channel, so a limit lowered between that read and the record
+  admits the joins already past it. The window is one join's authorization, provision and record. What
+  passes is what a lowered limit already leaves: nothing ends the calls of those over a new limit, so the
+  channel is over it either way until people leave. `voiceproto.MaxRoom` is a constant and is held, so no
+  call grows past a slot for every listener (rule 25). Reading the row again under the lock costs a read
+  on every join for a preference of the guild's.
+- **Reopens if**: lowering `user_limit` comes to end the calls past it, or the limit comes to bound
+  something other than a guild's own preference (a paid tier, a stage's audience, M105).
+
 
 ## M36 — Voice auto-rejoin
 
