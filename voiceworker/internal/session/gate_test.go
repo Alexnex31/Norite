@@ -228,6 +228,57 @@ func gated(t *testing.T, s *Session, n int, voice func(int) float32, before func
 	return track
 }
 
+// addressing is scriptedChain noting where each frame it processes is, by its first chunk's first sample.
+type addressing struct {
+	scriptedChain
+	mu    sync.Mutex
+	where map[*int16]bool
+}
+
+func (c *addressing) Capture(pcm []int16) (float32, error) {
+	if c.chunks.Load()%2 == 0 {
+		c.mu.Lock()
+		c.where[&pcm[0]] = true
+		c.mu.Unlock()
+	}
+	return c.scriptedChain.Capture(pcm)
+}
+
+// A captured frame is copied into a buffer send has given back, so the device's callback makes none after
+// the call's first frames: it made one a frame, fifty a second for the whole call (Phase E's /code-review).
+func TestCapturedFramesReuseTheirBuffers(t *testing.T) {
+	s := &Session{opts: Options{Log: io.Discard}}
+	s.cc, s.ended = testController(), make(chan string, 1)
+	chain := &addressing{scriptedChain: scriptedChain{voice: func(int) float32 { return 1 }}, where: map[*int16]bool{}}
+	m := &media{s: s, stop: make(chan struct{}), frames: make(chan captureFrame, captureBacklog),
+		free: make(chan []int16, captureBacklog+2), base: time.Now(), chain: chain, enc: tagging{},
+		codec: keepOpen{}, track: &packets{}}
+	m.sent.Add(1)
+	go m.send()
+	defer func() {
+		close(m.stop)
+		m.sent.Wait()
+	}()
+	const frames = 20
+	for i := range frames {
+		pcm := make([]int16, audio.FrameSamples)
+		pcm[0] = int16(i + 1)
+		m.captured(pcm)
+		deadline := time.Now().Add(time.Second)
+		for chain.chunks.Load() < int64(2*(i+1)) {
+			if time.Now().After(deadline) {
+				t.Fatalf("frame %d was not processed within a second", i)
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+	chain.mu.Lock()
+	defer chain.mu.Unlock()
+	if len(chain.where) > 2 {
+		t.Errorf("%d frames went through %d buffers, want two taking turns", frames, len(chain.where))
+	}
+}
+
 func span(from, to int) []int {
 	var out []int
 	for i := from; i < to; i++ {

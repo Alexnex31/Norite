@@ -95,6 +95,9 @@ type media struct {
 	track  interface{ WriteRTP(*rtp.Packet) error } // the session's track; a test's recorder
 	lossy  func() bool
 	frames chan captureFrame
+	// free holds the buffers of frames send is done with, for captured to fill again rather than allocate one
+	// a frame on the device's callback.
+	free chan []int16
 	// captures counts the frames the microphone delivered, which numbers each; captured alone writes it.
 	captures uint64
 	stop     chan struct{}
@@ -208,8 +211,9 @@ func (s *Session) startMedia(ctx context.Context) error {
 	// The DSP is not awaited: it compiles in about 200 ms, twice the codec, and send takes it up when it is
 	// ready, so it never holds back a call's first words.
 	m := &media{s: s, codec: codec, track: s.track, lossy: s.opts.Lossy,
-		frames: make(chan captureFrame, captureBacklog), stop: make(chan struct{}), base: time.Now(),
-		capFirst: make(chan struct{}), playFirst: make(chan struct{}), settings: s.ctl.wanted(s.processing)}
+		frames: make(chan captureFrame, captureBacklog), free: make(chan []int16, captureBacklog+2),
+		stop: make(chan struct{}), base: time.Now(), capFirst: make(chan struct{}), playFirst: make(chan struct{}),
+		settings: s.ctl.wanted(s.processing)}
 	m.echo.Store(m.settings.EchoCancellation)
 	if s.dspDone != nil {
 		s.ctl.reportDSP(voiceipc.DSP{State: voiceipc.DSPStarting})
@@ -342,12 +346,18 @@ type captureFrame struct {
 }
 
 // captured hands a frame to send without ever waiting on it: the device's goroutine must not stall, so
-// past captureBacklog the oldest frame waiting is dropped, and the echo canceller reconverges across it.
+// past captureBacklog the oldest frame waiting is dropped, and the echo canceller reconverges across it. The
+// frame is copied into a buffer send gave back, and one is made only when none is free, which after the
+// call's first frames is never.
 func (m *media) captured(pcm []int16) {
 	m.heard(&m.capHeard, m.capFirst)
-	f := captureFrame{pcm: make([]int16, len(pcm)), n: m.captures, played: m.ref.count()}
+	var buf []int16
+	select {
+	case buf = <-m.free:
+	default:
+	}
+	f := captureFrame{pcm: append(buf[:0], pcm...), n: m.captures, played: m.ref.count()}
 	m.captures++
-	copy(f.pcm, pcm)
 	for {
 		select {
 		case <-m.stop:
@@ -356,11 +366,23 @@ func (m *media) captured(pcm []int16) {
 			return
 		default:
 			select {
-			case <-m.frames:
+			case old := <-m.frames:
 				m.dropped.Add(1)
+				m.giveBack(old.pcm)
 			default:
 			}
 		}
+	}
+}
+
+// giveBack hands a frame's buffer back for captured to fill again, once nothing reads it.
+func (m *media) giveBack(pcm []int16) {
+	if pcm == nil {
+		return
+	}
+	select {
+	case m.free <- pcm:
+	default:
 	}
 }
 
@@ -376,6 +398,9 @@ func (m *media) send() {
 	defer m.sent.Done()
 	skipped, behind := false, 0
 	m.out = make([]byte, opus.MaxPacket)
+	// The frame before this one, whose buffer is given back as the next arrives: every way out of an
+	// iteration is done with it by then, a lead-in included, which keep copies.
+	var done []int16
 	for {
 		var f captureFrame
 		select {
@@ -383,7 +408,9 @@ func (m *media) send() {
 			return
 		case f = <-m.frames:
 		}
+		m.giveBack(done)
 		pcm := f.pcm
+		done = pcm
 		if m.s.opts.stall != nil {
 			m.s.opts.stall()
 		}
@@ -660,6 +687,10 @@ func (m *media) reconfigure(stamp uint64) {
 // takeDSP makes the chain once the module has compiled, without waiting for it. The reference starts at
 // the stamp of the frame it first processes: AEC3 pairs the two directions by count, so starting further
 // back would make it estimate a delay that is not there, on top of the devices' own.
+//
+// It is made with the processing wanted now, a change reconfigure is still spacing out included: made with
+// the settings before it, it was reported running and made again a few frames later, a second instance on
+// the sender's path and a report of processing nobody wanted any more.
 func (m *media) takeDSP(stamp uint64) {
 	if m.taken || m.s.dspDone == nil {
 		return
@@ -671,6 +702,8 @@ func (m *media) takeDSP(stamp uint64) {
 	}
 	m.taken = true
 	m.module = m.s.dsp
+	m.settings = m.s.ctl.wanted(m.settings)
+	m.echo.Store(m.settings.EchoCancellation)
 	if m.s.dspErr != nil {
 		why := voiceipc.CutReason("the audio processing could not start, so the microphone goes unprocessed: " +
 			m.s.dspErr.Error())
@@ -926,7 +959,9 @@ func (sl *slot) setDecoder(d opus.Decoder) {
 
 // ensureDecoder makes the slot's decoder for a packet about to be buffered, on receive's goroutine and never
 // in the mix: an instance takes about 2 ms, much more under -race, and the speakers' callback has a frame
-// for every slot. It is bounded by its context, since the watchdog watches the mix's calls alone.
+// for every slot. Nothing bounds it: its context cannot interrupt a call into an instance (internal/opus),
+// and the watchdog watches the mix's calls alone, so one that never returned would leave this slot's reader
+// stuck, its sender unheard, where a stuck call in the mix ends the call.
 func (m *media) ensureDecoder(sl *slot) {
 	if sl.decoder() != nil {
 		return

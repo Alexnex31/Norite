@@ -280,8 +280,16 @@ main() {
     tmp=$(mktemp -d 2>/dev/null || mktemp -d -t norite-server)
     trap 'rm -rf "$tmp"' EXIT INT TERM
 
+    # The client's own programs are in the default bin dir, so on a machine somebody also chats from this
+    # replaces the norite-voice its running daemon starts for a call. That daemon is still the old release,
+    # and refuses a worker of another, so its next call would fail until it restarts. Only said: --no-daemon
+    # is what keeps this script away from the account's service manager.
+    replacing_daemon=0
+    [ -f "$bin_dir/norite-daemon" ] && replacing_daemon=1
     run_installer
     norite="$bin_dir/norite"
+    daemon_left_behind=0
+    [ "$replacing_daemon" = 1 ] && "$norite" daemon status >/dev/null 2>&1 && daemon_left_behind=1
 
     if [ "$fresh" = 1 ]; then
         db_password=""
@@ -339,6 +347,11 @@ main() {
         say ""
         say "The server listens on 127.0.0.1:$port only. Point your reverse proxy or tunnel at it;"
         say "docs/trying-the-alpha.md shows how."
+    fi
+    if [ "$daemon_left_behind" = 1 ]; then
+        say ""
+        warn "this account's Norite daemon is running the programs this replaced in $bin_dir."
+        say "Run '$norite daemon restart' before your next call, which until then may fail asking to reinstall Norite."
     fi
 }
 

@@ -24,6 +24,23 @@ func TestAUserIDIsTheInstancesText(t *testing.T) {
 	}
 }
 
+// A channel id is the instance's text for one too: the instance answers a join with that text, and the
+// join is matched to its answer by it, so 0123 was joined as channel 123 and its answer refused (Phase E's
+// /code-review). A join's path and the breadcrumb are both held to it.
+func TestAChannelIDIsTheInstancesText(t *testing.T) {
+	for s, want := range map[string]bool{
+		"7": true, "381432364246499328": true, "9223372036854775807": true,
+		"0": false, "0123": false, "": false, "9223372036854775808": false, "+7": false, "seven": false,
+	} {
+		if got := IsChannelID(s); got != want {
+			t.Errorf("IsChannelID(%q) = %t, want %t", s, got, want)
+		}
+		if _, got := VoiceJoinChannel(PathVoiceJoin(s)); got != want {
+			t.Errorf("VoiceJoinChannel(%q) = %t, want %t", PathVoiceJoin(s), got, want)
+		}
+	}
+}
+
 // A push-to-talk key is written one way, whatever way it was typed, and a key that cannot be registered on
 // any OS, or that typing would hold, is refused with the default named (M35).
 func TestAPushToTalkKeyIsWrittenOneWay(t *testing.T) {

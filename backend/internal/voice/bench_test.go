@@ -84,7 +84,8 @@ func benchRoom(n, slotsEach int) *room {
 // BenchmarkAssignTick is one selection tick of a room: run every 100 ms per room, so its cost is per room
 // rather than per packet. A full room, 64 connections of 16 slots, measured 0.85 ms and 3,899 allocations
 // a tick until the ids' text was made once per connection rather than per receiver per tick: 0.44 ms and
-// 1,851.
+// 1,851. A tick working in the room's own space rather than making its maps and lists made none: 1.18 ms and
+// 1,855 that day, then 0.26 ms and 0.
 func BenchmarkAssignTick(b *testing.B) {
 	for _, tc := range []struct{ n, slots int }{{2, 8}, {8, 8}, {64, 8}, {64, 16}} {
 		b.Run(fmt.Sprintf("conns=%d/slots=%d", tc.n, tc.slots), func(b *testing.B) {

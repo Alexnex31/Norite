@@ -124,15 +124,12 @@ func VoiceJoinChannel(path string) (string, bool) {
 	return ch, true
 }
 
-// IsChannelID is whether s is a channel id as a join's path carries one: digits, at most twenty, an unsigned
-// 64-bit number. The breadcrumb's channel is held to it as the path is (M36).
-func IsChannelID(s string) bool {
-	if s == "" || len(s) > 20 {
-		return false
-	}
-	_, err := strconv.ParseUint(s, 10, 64)
-	return err == nil
-}
+// IsChannelID is whether s is a channel id as a join's path carries one: the instance's text for it, as
+// IsUserID is for a user. The instance answers a join with the channel's own text, and a join is matched to
+// its answer by that text, so 0123 was provisioned, recorded and charged as channel 123 and then left as an
+// answer of a shape the daemon did not know (Phase E's /code-review). The breadcrumb's channel is held to it
+// as the path is (M36).
+func IsChannelID(s string) bool { return IsUserID(s) }
 
 // VoiceJoin is which of the DSP's components process the microphone (M30), as the client's config.toml
 // says: the first half of a PathVoiceJoin request's body, and the whole of a PathVoiceProcessing one.

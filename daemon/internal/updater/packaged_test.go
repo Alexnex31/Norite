@@ -37,9 +37,11 @@ func TestAPackageInstallNamesItsCommand(t *testing.T) {
 		t.Errorf("the .deb's marker: installs=%v, reason %q", s.Installs, s.Reason)
 	}
 
-	// Scoop's shape: the marker beside the binaries.
+	// Scoop's shape: the marker beside the binaries. Scoop refuses to update a running program, and the
+	// daemon reading this is one, so the command comes after a stop.
 	writeMarker(t, filepath.Join(w.bin, MarkerName), "scoop")
-	if s := w.updater("0.1.0").Status(); s.Installs || !strings.Contains(s.Reason, "scoop update norite") {
+	if s := w.updater("0.1.0").Status(); s.Installs ||
+		s.Reason != "Scoop installed it, so `norite daemon stop`, `scoop update norite`, then `norite daemon start` updates it" {
 		t.Errorf("Scoop's marker: installs=%v, reason %q", s.Installs, s.Reason)
 	}
 }
@@ -69,7 +71,7 @@ func TestThePathsOfManagersThatCannotInstallAMarker(t *testing.T) {
 	cases := []struct{ exe, goos, says string }{
 		{"/opt/homebrew/Caskroom/norite/0.1.1/norite-daemon", "darwin", "brew upgrade norite"},
 		{"/home/linuxbrew/.linuxbrew/Caskroom/norite/0.1.1/norite-daemon", "linux", "brew upgrade norite"},
-		{`C:\Users\Ada\AppData\Local\Microsoft\WinGet\Packages\Norite.Norite_Microsoft.Winget.Source_8wekyb3d8bbwe\norite-daemon.exe`, "windows", "winget upgrade Norite.Norite"},
+		{`C:\Users\Ada\AppData\Local\Microsoft\WinGet\Packages\Norite.Norite_Microsoft.Winget.Source_8wekyb3d8bbwe\norite-daemon.exe`, "windows", "`norite daemon stop`, `winget upgrade Norite.Norite`, then"},
 		{"/nix/store/0123456789abcdfghijklmnpqrsvwxyz-norite-0.1.1/bin/norite-daemon", "linux", "configuration that installed it"},
 		{"/home/ada/.local/bin/norite-daemon", "linux", ""},
 		{`C:\Users\Ada\AppData\Local\Programs\Norite\norite-daemon.exe`, "windows", ""},

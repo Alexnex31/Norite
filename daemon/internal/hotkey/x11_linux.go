@@ -23,6 +23,7 @@ import (
 	"github.com/jezek/xgb/xproto"
 
 	"github.com/Alexnex31/Norite/daemon/ipc"
+	"github.com/Alexnex31/Norite/daemon/termsafe"
 )
 
 // A passive grab on an X server's root window, where the session is X's and no portal answers (ADR 0034
@@ -127,7 +128,7 @@ func dialX(env map[string]string) (*xgb.Conn, error) {
 	display := env["DISPLAY"]
 	n, ok := localDisplay(display)
 	if !ok {
-		return nil, fmt.Errorf("the X display %q is not one on this machine", cut(display, 64))
+		return nil, fmt.Errorf("the X display %q is not one on this machine", termsafe.Cut(display, 64))
 	}
 	socket := fmt.Sprintf("/tmp/.X11-unix/X%d", n)
 	c, err := net.DialTimeout("unix", socket, askWithin)

@@ -31,11 +31,11 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Alexnex31/Norite/backend/gatewayproto"
 	"github.com/Alexnex31/Norite/backend/voiceproto"
 	"github.com/Alexnex31/Norite/daemon/ipc"
+	"github.com/Alexnex31/Norite/daemon/termsafe"
 )
 
 // The ops. A worker sends HELLO first and once, then OFFER once it has a JOIN, then STATE as its call
@@ -202,7 +202,7 @@ func (i Input) Check() error {
 		}
 	case InputPushToTalk:
 	default:
-		return fmt.Errorf("an unknown input mode %q", truncate(i.Mode, 32))
+		return fmt.Errorf("an unknown input mode %q", termsafe.Cut(i.Mode, 32))
 	}
 	return nil
 }
@@ -362,7 +362,7 @@ func (d Devices) Check() error {
 		switch dev.d.State {
 		case DeviceOpening, DeviceOpen, DeviceAsking, DeviceRefused, DeviceNoDevice, DeviceNoSession, DeviceFailed:
 		default:
-			return fmt.Errorf("the %s in an unknown state %q", dev.name, truncate(dev.d.State, 32))
+			return fmt.Errorf("the %s in an unknown state %q", dev.name, termsafe.Cut(dev.d.State, 32))
 		}
 		if len(dev.d.Reason) > MaxReason {
 			return fmt.Errorf("a reason of %d bytes for the %s, past %d", len(dev.d.Reason), dev.name, MaxReason)
@@ -389,7 +389,7 @@ func (s State) Check() error {
 	switch s.State {
 	case StateConnecting, StateReady, StateEnded:
 	default:
-		return fmt.Errorf("an unknown state %q", truncate(s.State, 32))
+		return fmt.Errorf("an unknown state %q", termsafe.Cut(s.State, 32))
 	}
 	if len(s.Reason) > MaxReason {
 		return fmt.Errorf("a reason of %d bytes, past %d", len(s.Reason), MaxReason)
@@ -455,7 +455,7 @@ func (d DSP) Check() error {
 	switch d.State {
 	case DSPStarting, DSPRunning, DSPFailed:
 	default:
-		return fmt.Errorf("the audio processing in an unknown state %q", truncate(d.State, 32))
+		return fmt.Errorf("the audio processing in an unknown state %q", termsafe.Cut(d.State, 32))
 	}
 	if len(d.Reason) > MaxReason {
 		return fmt.Errorf("a reason of %d bytes, past %d", len(d.Reason), MaxReason)
@@ -508,23 +508,7 @@ func ClampBitrate(named, def int) int {
 // CutReason cuts a reason to MaxReason bytes on a character's boundary. A cut through a character would be
 // encoded as U+FFFD, three bytes, and a reason cut to the bound would then exceed it: the worker would be
 // killed for the length of its own error message.
-func CutReason(s string) string {
-	if len(s) <= MaxReason {
-		return s
-	}
-	cut := MaxReason
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
-}
+func CutReason(s string) string { return termsafe.Cut(s, MaxReason) }
 
 // Write encodes v and writes it as one frame of op.
 func Write(w io.Writer, op gatewayproto.Opcode, v any) error {

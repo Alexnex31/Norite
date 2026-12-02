@@ -412,6 +412,16 @@ func waitFor(d time.Duration, cond func() bool) bool {
 	return cond()
 }
 
+// assertLogged asserts that the log says s, waiting up to two seconds for it. Run writes a line after it
+// publishes the state a test waits on, so read at once the line can still be missing: on a CI runner it
+// was, and the sign-in's test failed.
+func (h *harness) assertLogged(s string, msgAndArgs ...any) {
+	h.t.Helper()
+	if !waitFor(2*time.Second, func() bool { return strings.Contains(h.logs.String(), s) }) {
+		assert.Contains(h.t, h.logs.String(), s, msgAndArgs...)
+	}
+}
+
 func (h *harness) stored() string {
 	h.t.Helper()
 	_, token, err := h.store.Load()
@@ -432,7 +442,7 @@ func TestTheDaemonSignsInWithTheStoredCredential(t *testing.T) {
 	assert.Equal(t, "ada", c.Username)
 	assert.Equal(t, h.f.server.URL, c.InstanceURL)
 	assert.Equal(t, uint64(1), c.Generation)
-	assert.Contains(t, h.logs.String(), "signed in with the stored credential")
+	h.assertLogged("signed in with the stored credential")
 }
 
 // Refresh tokens rotate, and the instance detects reuse of a spent one (M4). So the new token has to
@@ -600,7 +610,7 @@ func TestARevocationWithNoNewLoginSignsOut(t *testing.T) {
 	h.src.Revoked()
 	h.advanceUntil(time.Second, 15*time.Second, func() bool { return len(h.f.refreshes()) == 2 })
 	h.noCredential()
-	assert.Contains(t, h.logs.String(), "norite login` again")
+	h.assertLogged("norite login` again")
 
 	h.clock.Advance(time.Hour)
 	assert.Len(t, h.f.refreshes(), 2, "a refused token is not presented again")
@@ -677,7 +687,7 @@ func TestALoginDuringTheRefreshIsAdoptedNotUndone(t *testing.T) {
 	assert.Equal(t, other.server.URL, c.InstanceURL)
 	assert.Equal(t, uint64(2), c.Generation)
 	assert.Equal(t, []string{"nrt_the_login_just_stored"}, other.refreshes())
-	assert.Contains(t, h.logs.String(), "leaving it alone")
+	h.assertLogged("leaving it alone")
 
 	record, err := h.store.LoadRecord()
 	require.NoError(t, err)
@@ -741,7 +751,7 @@ func TestAnUnavailableStoreKeepsTheSessionAndCatchesUpLater(t *testing.T) {
 	c, err := h.current()
 	require.NoError(t, err, "a store that could not be written must not cost the session")
 	assert.Equal(t, "eyJ.access.1", c.AccessToken)
-	assert.Contains(t, h.logs.String(), "keeping the session")
+	h.assertLogged("keeping the session")
 	assert.Empty(t, h.f.handedBackToken(), "the renewed token is held, so nothing is handed back")
 
 	require.NoError(t, held.Unlock())
@@ -797,14 +807,14 @@ func TestARefusedWriteKeepsTheSessionAndIsSettledAtShutdown(t *testing.T) {
 	c, err := h.current()
 	require.NoError(t, err, "a refused write must not cost the session")
 	assert.Equal(t, "eyJ.access.1", c.AccessToken)
-	assert.Contains(t, h.logs.String(), "keeping the session")
+	h.assertLogged("keeping the session")
 	assert.Empty(t, h.f.handedBackToken())
 
 	require.NoError(t, os.Chmod(h.dir, 0o700))
 	assert.Equal(t, "nrt_from_login", h.stored(), "the store still holds the spent token")
 	h.stop()
 	assert.Equal(t, "nrt_rotated_1", h.stored(), "stopping stores what the daemon held")
-	assert.Contains(t, h.logs.String(), "stored the renewed credential before stopping")
+	h.assertLogged("stored the renewed credential before stopping")
 }
 
 // A refresh that is failing waits out its backoff, however often something asks for a token. Obeying every
@@ -875,7 +885,7 @@ func TestADaemonStartedBeforeItsKeyringUnlocksReachesItAfterwards(t *testing.T) 
 	h.start()
 
 	h.noCredential()
-	assert.Contains(t, h.logs.String(), "could not be read; trying again")
+	h.assertLogged("could not be read; trying again")
 	assert.Empty(t, h.f.refreshes())
 
 	// The keyring unlocks.
@@ -975,7 +985,7 @@ func TestNoStoredCredentialIsNotAFailure(t *testing.T) {
 
 	h.noCredential()
 	assert.Empty(t, h.f.refreshes(), "with nothing stored there is nothing to present")
-	assert.Contains(t, h.logs.String(), "norite login", "the log must say how to fix it")
+	h.assertLogged("norite login", "the log must say how to fix it")
 
 	// And signing in later reaches the running daemon.
 	loginTo(t, h.store, h.f.server.URL, "nrt_later")
@@ -993,7 +1003,7 @@ func TestAnUnreachableInstanceIsRetried(t *testing.T) {
 
 	h.advanceUntil(time.Second, 10*time.Second, func() bool { return len(h.f.refreshes()) >= 3 })
 	h.noCredential()
-	assert.Contains(t, h.logs.String(), "could not renew the session; trying again")
+	h.assertLogged("could not renew the session; trying again")
 	assert.Equal(t, "nrt_from_login", h.stored(), "nothing the instance did not acknowledge was spent")
 
 	h.f.set(func(f *fakeInstance) { f.status = 0 })

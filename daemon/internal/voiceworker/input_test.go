@@ -174,6 +174,35 @@ func TestAPressReleasedBeforeItIsSentStillReachesTheWorker(t *testing.T) {
 	waitInputs(t, logged, "push_to_talk false", "push_to_talk true", "push_to_talk false")
 }
 
+// A press made and let go while the join is under way is over before there is a call to speak in, and the
+// answer does not play it back: it would open the gate on whatever the microphone hears as the call starts,
+// with nobody holding the key (Phase E's /code-review). Staged with the key pressed and released as the
+// worker starts, before its answer. A change to voice after the join is what the worker is read up to:
+// frames reach it in order, so a pulse would be between the two, and no list on the way equals the one
+// wanted.
+func TestAPressDuringTheJoinIsNotPlayedAtTheAnswer(t *testing.T) {
+	fast(t)
+	binder := &fakeBinder{}
+	v, logged := inputVoice(t, binder)
+	pressed := make(chan struct{})
+	v.started = func() {
+		defer close(pressed)
+		fb := binder.all()[0]
+		fb.ev.Held(true)
+		fb.ev.Held(false)
+	}
+	_, err := v.JoinWith(context.Background(), "1", byPushToTalk("ctrl+f9"))
+	require.NoError(t, err)
+	require.NoError(t, within(5*time.Second, pressed))
+	v.mu.Lock()
+	presses := v.current.presses
+	v.mu.Unlock()
+	require.Equal(t, uint64(1), presses, "the press during the join reached the call")
+
+	v.Input(ipc.VoiceInput{Mode: ipc.VoiceInputVoice})
+	waitInputs(t, logged, "push_to_talk false", "voice false")
+}
+
 // The mode changed during a call takes the key with it: push-to-talk binds it, a new key binds that one
 // in its place, and voice lets it go, a key down at the change included, which then reaches the worker as
 // up.

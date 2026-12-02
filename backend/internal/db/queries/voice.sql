@@ -21,10 +21,12 @@ SELECT * FROM voice_states WHERE connection_id = $1;
 -- row stands for.
 SELECT * FROM voice_states WHERE channel_id = $1 ORDER BY connection_id;
 
--- name: ListVoiceStatesInGuild :many
--- The guild's connections, for the voice re-check. Bounded by its voice channels times the SFU's
--- participants per room.
-SELECT * FROM voice_states WHERE guild_id = $1 ORDER BY connection_id;
+-- name: ListVoiceStatesOfConnections :many
+-- The rows of the connections given, for the voice re-check: those its process holds, by the primary key,
+-- rather than every row of the guild, which grows with the calls other replicas hold (Phase E's
+-- /code-review). voice_states_guild_id_idx, which 000026 says the re-check reads, is now there for the
+-- guild's cascade alone.
+SELECT * FROM voice_states WHERE connection_id = ANY(sqlc.arg(connection_ids)::bigint[]) ORDER BY connection_id;
 
 -- name: ListVoiceStatesOfDevice :many
 -- The connections an account holds from one device, which a join from that device replaces.

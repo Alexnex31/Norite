@@ -5,7 +5,7 @@
 Norite is a chat platform in the shape most people already know: servers, channels, roles, DMs, voice.
 What it does differently is refuse to treat the terminal as a second-class place to use it. The CLI and
 the full-screen TUI are not companions to a "real" app — they share one command tree with it, and voice
-calls are planned for both.
+calls already work from the command line, with the TUI's call screen to come.
 
 Four clients, one backend, one local daemon per machine. You can use the **public flagship** — the open
 instance operated by the project's author — or run your own, on your own terms. Both are the same
@@ -29,6 +29,10 @@ software.
   that names the instance, so it is the only thing you send. Accounts can carry two-factor.
 - **Talk in it.** Bare `norite` opens the terminal client: your guilds and their channels, a box to redeem
   an invite, and a channel that draws messages as they arrive and sends what you type.
+- **Call in it.** `norite voice join` puts you in a voice channel, with noise suppression and echo
+  cancellation, mute and deafen, push-to-talk on a key held whatever window is in front, and a call that
+  comes back by itself after a crash or a dropped network. Everyone in a call of up to 20 is heard when they
+  speak. An instance can also run without calls, its voice channels keeping their text.
 - **Script it.** More than forty `norite` verbs cover guilds, channels, roles, members, messages, reports
   and tags, each with `--json`.
 - **Make it yours.** `~/.config/norite/config.toml` sets the client's colors and clock, and an open client
@@ -42,17 +46,11 @@ software.
 Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invite.
 
 > [!NOTE]
-> **It is still early.** DMs, presence and the GUI are not built yet, and voice calls are new: since `M33`,
-> `norite voice join` joins one, over the server (`M26`), its relay (`M27`), the call's audio on your machine
-> (`M29`), its noise suppression and echo cancellation (`M30`), a bitrate that follows your connection (`M31`)
-> and word of what your microphone and speakers are doing (`M32`). Since `M34`, `norite voice` mutes and
-> deafens you, and more, since `M35` you talk by voice detection or by a push-to-talk key, and since `M36` a
-> call lost to a crash, a restart or the network comes back by itself, and since `M36a` a call of up to 20
-> hears everyone who speaks, a weak connection lowering everybody's bitrate rather than breaking up. Since
-> `M37` an instance can run without calls, its voice channels keeping their text. A screen for the call
-> comes later.
-> The client shows one channel at a time, in plain text, and no third party has reviewed the code. The full
-> scope is multi-year work — [Status](#status) says exactly what exists.
+> **It is still early.** DMs, presence and the GUI are not built yet. Voice calls are new and command-line
+> only: Phase E (`M25`–`M37`) built them, from the server that carries a call to the program on your machine
+> that holds it, and a screen for the call comes with the full-screen client. The client shows one channel
+> at a time, in plain text, and no third party has reviewed the code. The full scope is multi-year work —
+> [Status](#status) says exactly what exists.
 
 ---
 
@@ -75,14 +73,15 @@ Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invi
 
 ## Status
 
-**Norite is at milestone `M37` of 125: text chat works end to end, and voice calls have just arrived.**
+**Norite is at milestone `M37` of 125: text chat works end to end, and so do voice calls, from the command
+line.**
 
 - **What works today:** accounts with two-factor, guilds with roles and per-channel permissions, real-time
   messages in a terminal client, moderation (audit log, reports, edit history), scripting with `--json`,
-  and a client that updates itself. Since Phase E, voice: `norite voice join` puts you in a call, with
-  noise suppression, echo cancellation, mute and deafen, and you are heard when you speak or while you
-  hold a push-to-talk key; a call lost without you leaving it comes back by itself, and everyone who speaks
-  is heard, a weak connection lowering the call's bitrate rather than breaking it up.
+  and a client that updates itself. Since Phase E, complete at `M37`, voice: `norite voice join` puts you
+  in a call, with noise suppression, echo cancellation, mute and deafen, and you are heard when you speak
+  or while you hold a push-to-talk key; a call lost without you leaving it comes back by itself, and
+  everyone who speaks is heard, a weak connection lowering the call's bitrate rather than breaking it up.
 - **What comes next:** presence and the full-screen terminal client (Phase F), then DMs, search, the
   native GUI with its Flatpak and Snap packages, and the rest of the [roadmap](docs/roadmap.md).
 - **How stable it is:** pre-1.0. Releases follow [Semantic Versioning](docs/adr/0033-semver-release-progression.md),
@@ -125,13 +124,13 @@ Email [norite.tests@gmail.com](mailto:norite.tests@gmail.com) to ask for an invi
 | `M23` | The daemon as a service — `norite logs tail` reads its log, with `--follow`, whether or not it is running; `norite daemon status` says whether it is running, signed in and which version, however it was started; `norite daemon stop` lets it finish what it has begun; `norite daemon install --linger` keeps it up on a Linux machine you only reach over SSH; a crash is written beside the log and the next start says so; and `norite login` offers to install it. The Windows service was rebuilt, and first run on Windows at `M24` |
 | `M24` | A client that updates itself — once a day the daemon reads this project's list of releases, and installs a newer one only after verifying on your machine, against Sigstore and offline, that this project's release workflow signed it; it never moves to a version your instance would refuse; a release that does not stay up is undone by itself and never offered again; `norite update` says what is out and lets you install it now, ask first, or turn the check off; on Linux and Windows for an install the installers made, while macOS is told and not changed. On Windows the daemon now starts at logon by default, with no window |
 | `M25` | A finding, not code — run on Linux, Windows and macOS, it settles how voice will reach the microphone and hold a push-to-talk key: the voice process opens the microphone itself, so no client asks for it; push-to-talk is held by the daemon only during a call, by a different mechanism on each OS, none of which needs a permission; written down in [ADR 0034](docs/adr/0034-mic-permission-and-global-hotkey.md) |
-| `M26` | The server half of a call — the selective forwarding unit, on one UDP port, that carries each participant's audio to the others without decoding it: admitted only by the certificate in the offer the instance hands it, never a token; each listener receives on a fixed number of slots filled by who is speaking, or who they pinned, so a join or a leave costs no renegotiation; told who is in each slot and who is speaking; and bounded against a participant who sends too much. Nothing starts it yet: joining a voice channel arrives with `M33` |
-| `M27` | The relay for a call — TURN built into the server, over UDP, TCP and TLS, for a participant whose network will not let audio through to the call directly, as on many office, hotel and school networks; it relays to the call's server and to nothing else, with sign-ins that can start a relay for ten minutes, which then lasts as long as its call; the instance starts the call server and the relay itself under a new `[voice]` setting, off until `M33` gives a client a way to join; and every amount a stranger could make it hold or send is bounded |
-| `M28` | The program that holds a call — `norite-voice`, which the daemon starts when you join a voice channel and stops when you leave, so a problem with audio can only end the call and never your messages; it connects to the call's server itself, is given nothing of your sign-in and none of the daemon's environment, and goes away with the daemon however that ends; `norite voice join`, `leave` and `status`; it ships beside the daemon and updates with it. Joining a real call arrives with `M33`, and its audio with `M29` |
-| `M29` | A call's audio — the voice program captures your microphone and plays the others on Linux, Windows and macOS, with nothing to install and no C compiled into it: the Opus codec runs in WebAssembly, so a malformed packet from another participant is held inside the one decoder it reaches, by wazero's sandbox; a short buffer per speaker smooths a bumpy network, recovers a lost packet from the next one when it can, and adds about a frame of delay when the network is clean; about 40 ms from one microphone to the other speakers, before the devices' own buffers. Joining a real call still arrives with `M33`, and noise suppression and echo cancellation with `M30` |
-| `M30` | A call's sound cleaned up before it leaves your machine — what your speakers play is canceled out of your microphone, so the others do not hear themselves back; the noise around you is suppressed while your voice is kept; and a quiet voice is raised. All three run in WebAssembly beside the codec, for about 5% of a core, and each can be turned off in `config.toml`. Joining a real call still arrives with `M33` |
-| `M31` | A call that keeps up with your connection — the voice program reads, from what the call's server reports back, how long your audio waited on the way out, and lowers the bitrate it sends at when a queue builds or packets are lost, down to 16 kbps, then raises it again once the connection carries it; on a connection limited to 64 kbit/s, your audio waited 28 ms on average rather than 380, and none of it was dropped. Light loss is met with more recovery data instead of a lower bitrate. Joining a real call still arrives with `M33` |
-| `M32` | Your microphone and speakers, said plainly — the voice program reports whether each is on, waiting on your OS's question, refused, absent, or unusable because you are not logged in at the machine, and `norite voice` says so, naming the setting that gives the microphone back on Windows and macOS; on Linux, where nothing refuses and a stream with nobody logged in quietly plays to nowhere, the voice program asks where its stream went and asks the login manager why. One of the two failing leaves you listening or speaking; both failing as you join end the call and say why. Joining a real call still arrives with `M33` |
+| `M26` | The server half of a call — the selective forwarding unit, on one UDP port, that carries each participant's audio to the others without decoding it: admitted only by the certificate in the offer the instance hands it, never a token; each listener receives on a fixed number of slots filled by who is speaking, or who they pinned, so a join or a leave costs no renegotiation; told who is in each slot and who is speaking; and bounded against a participant who sends too much |
+| `M27` | The relay for a call — TURN built into the server, over UDP, TCP and TLS, for a participant whose network will not let audio through to the call directly, as on many office, hotel and school networks; it relays to the call's server and to nothing else, with sign-ins that can start a relay for ten minutes, which then lasts as long as its call; the instance starts the call server and the relay itself under a new `[voice]` setting; and every amount a stranger could make it hold or send is bounded |
+| `M28` | The program that holds a call — `norite-voice`, which the daemon starts when you join a voice channel and stops when you leave, so a problem with audio can only end the call and never your messages; it connects to the call's server itself, is given nothing of your sign-in and none of the daemon's environment, and goes away with the daemon however that ends; `norite voice join`, `leave` and `status`; it ships beside the daemon and updates with it |
+| `M29` | A call's audio — the voice program captures your microphone and plays the others on Linux, Windows and macOS, with nothing to install and no C compiled into it: the Opus codec runs in WebAssembly, so a malformed packet from another participant is held inside the one decoder it reaches, by wazero's sandbox; a short buffer per speaker smooths a bumpy network, recovers a lost packet from the next one when it can, and adds about a frame of delay when the network is clean; about 40 ms from one microphone to the other speakers, before the devices' own buffers |
+| `M30` | A call's sound cleaned up before it leaves your machine — what your speakers play is canceled out of your microphone, so the others do not hear themselves back; the noise around you is suppressed while your voice is kept; and a quiet voice is raised. All three run in WebAssembly beside the codec, for about 5% of a core, and each can be turned off in `config.toml` |
+| `M31` | A call that keeps up with your connection — the voice program reads, from what the call's server reports back, how long your audio waited on the way out, and lowers the bitrate it sends at when a queue builds or packets are lost, down to 16 kbps, then raises it again once the connection carries it; on a connection limited to 64 kbit/s, your audio waited 28 ms on average rather than 380, and none of it was dropped. Light loss is met with more recovery data instead of a lower bitrate |
+| `M32` | Your microphone and speakers, said plainly — the voice program reports whether each is on, waiting on your OS's question, refused, absent, or unusable because you are not logged in at the machine, and `norite voice` says so, naming the setting that gives the microphone back on Windows and macOS; on Linux, where nothing refuses and a stream with nobody logged in quietly plays to nowhere, the voice program asks where its stream went and asks the login manager why. One of the two failing leaves you listening or speaking; both failing as you join end the call and say why |
 | `M33` | Joining a call for real — `norite voice join` asks the instance over the connection the daemon already holds, and the instance checks you may connect to that channel, makes room for you on its voice server and answers with what your voice program needs, the relay's credential among it, so a network that refuses UDP no longer delays the join. The instance tells the people who can see the channel who is in it, though no client draws that yet. A moderator's mute or deafen, or a channel where you may not speak, is applied by your client and said in `norite voice status`; a kick or a lost right to connect ends the call, saying why. Calls run at 128 kbps unless the channel says otherwise, and an instance runs voice by default |
 | `M34` | Controlling a call — `norite voice mute`, `unmute`, `deafen` and `undeafen`, which the people in the channel see; `local-mute` someone so that you alone stop hearing them, which reports nothing; `streams 1`, `2` or `3` to hear at most that many people at once on a weak connection; `processing` to turn echo cancellation, noise suppression or automatic gain on or off during the call; and `norite voice status` saying who is speaking and what your microphone's processing is actually doing. `norite report user` reports somebody from a voice channel to its moderators, since a call leaves no message to report. Your voice program also lowers its bitrate on a connection whose buffer is too shallow to show a queue, and a call follows your default device on Windows and macOS when you unplug a headset or plug one in |
 | `M35` | How you are heard — by default your microphone sends only while you speak, so a silent participant sends nothing even while the others talk; or, with `norite voice mode push-to-talk`, only while you hold a key, Ctrl+Shift+Space unless you choose another, which works whatever program is in front: on Windows, on Linux through the desktop's shortcut portal or on X11, and on macOS, with no permission to grant. The key is held only while the call lasts, and `norite voice status` says what became of it |
@@ -220,9 +219,9 @@ drawn live. The shape it is growing into, through `M43`:
 ## Planned v1 scope
 
 The first part of this is built — guilds, channels, roles and permissions, real-time text messaging,
-guild invites, message tagging, reports and registration gating — and [Status](#status) says exactly
-which. The rest is not yet. All of it is v1 rather than a later phase — the roadmap is ordered so the
-foundations land first, not so that scope gets dropped at the end.
+voice calls from the command line, guild invites, message tagging, reports and registration gating — and
+[Status](#status) says exactly which. The rest is not yet. All of it is v1 rather than a later phase — the
+roadmap is ordered so the foundations land first, not so that scope gets dropped at the end.
 
 - **Guilds, channels, roles and permissions**, with real-time messaging over a WebSocket gateway
   (op-codes, a HELLO/IDENTIFY/READY handshake, heartbeats, RESUME).
@@ -258,7 +257,8 @@ goes somewhere else. The first three already hold in their first form — a term
 an instance you can host, and the source in front of you. The rest is what the plan is for.
 
 - **The terminal as a real client, not a curiosity.** A full-screen TUI with pane splitting and chorded
-  keybindings, and a scriptable CLI with `--json` on every verb. Voice calls from both.
+  keybindings, and a scriptable CLI with `--json` on every verb. Voice calls from the command line today,
+  and from the TUI once its call screen lands.
 - **You can run it yourself.** Your instance, your database, your data, your rules on retention.
 - **It is free software.** You can read it, patch it, fork it, and audit what the server does with your
   messages.
@@ -273,9 +273,9 @@ an instance you can host, and the source in front of you. The rest is what the p
 
 Where Discord is ahead, and will stay ahead for a long time: video and screen-share are deferred here,
 there are no mobile clients planned for v1, and there is no ecosystem and no user base. Today Norite does
-text in guild channels and nothing else: no voice calls yet (the server that will carry them and its
-relay are built, nothing joins them), no DMs, no presence. Discord also end-to-end
-encrypts every voice and video call by default; Norite's end-to-end encryption covers text DMs only.
+text in guild channels and voice calls from the command line, and nothing else: no DMs, no presence, no
+screen for a call. Discord also end-to-end encrypts every voice and video call by default; Norite's
+end-to-end encryption covers text DMs only.
 
 ---
 
@@ -291,7 +291,7 @@ just test-short   # unit tests only, no container runtime required
 just lint
 ```
 
-`just dev` brings up Postgres, Redis, Mailpit and the backend, and needs no local Go toolchain — the
+`just dev` brings up Postgres, Valkey, Mailpit and the backend, and needs no local Go toolchain — the
 backend builds inside the container. Mailpit is a real SMTP server that accepts everything and delivers
 nothing, so verification and password-reset mail is readable at `http://localhost:8025` without
 configuring a provider. The backend itself listens on `127.0.0.1:8080`.
@@ -337,8 +337,8 @@ on the public flagship, and paid support, hosting or managed instances for anyon
 ## Tech stack
 
 **Backend** — Go; `chi` for routing; `sqlc` and `pgx` for database access, no ORM; a WebSocket gateway on
-`coder/websocket`; PostgreSQL. Redis is reserved for horizontal scale-out and distributed rate limiting;
-single-process instances never activate it.
+`coder/websocket`; PostgreSQL. Valkey, the BSD fork of Redis, is reserved for horizontal scale-out and
+distributed rate limiting; single-process instances never activate it.
 
 **CLI** — Go, `urfave/cli` v3: nested subcommands, `--json`, `--help`, shell completions.
 
@@ -352,8 +352,8 @@ memory control.
 `pelletier/go-toml` v2 for the shared config file.
 
 **Voice-worker** — Go, without cgo: libopus compiled to WebAssembly and run under `wazero`, and capture in
-pure Go on each OS. RNNoise and WebRTC's Audio Processing Module come at M30. It is the one binary where cgo
-is permitted, and since M29 it uses none.
+pure Go on each OS; RNNoise and WebRTC's Audio Processing Module, for noise, echo and gain, run in
+WebAssembly beside the codec. It is the one binary where cgo is permitted, and it uses none.
 
 **Web SPA** (later) — React, TypeScript, Vite, TanStack Query, Zustand, Tailwind and shadcn/ui.
 
@@ -371,8 +371,14 @@ is permitted, and since M29 it uses none.
 - [`docs/design/tui/`](docs/design/tui/) — the terminal client's normative design: 27 screens with stable
   ids, the keymap, the design tokens, and an illustrative HTML mock of most of them.
 - [`docs/adr/`](docs/adr/) — Architecture Decision Records.
+- [`docs/security-ledger.md`](docs/security-ledger.md) — every security finding the project rejected, and the
+  condition that would reopen it.
+- [`docs/trying-the-alpha.md`](docs/trying-the-alpha.md) — running an instance and joining it from other
+  machines, with [a guide for Windows](docs/trying-the-alpha-on-windows.md).
+- [`docs/voice-calls.md`](docs/voice-calls.md) — using calls, what they need, and how they work.
 - [`CLAUDE.md`](CLAUDE.md) — a fast-loading project summary and the non-negotiable engineering rules, for
-  human contributors and AI coding agents alike.
+  human contributors and AI coding agents alike, with a `CLAUDE.md` beside each module holding the
+  conventions its milestones settled.
 
 ---
 
@@ -424,7 +430,8 @@ General Public License as published by the Free Software Foundation, either vers
 (at your option) any later version.
 
 Third-party components keep their own license terms. Each binary embeds the full notices for the modules
-it actually links — `norite licenses` prints the CLI's, `norite-daemon -licenses` the daemon's — and every
+it actually links — `norite licenses` prints the CLI's, `norite-daemon -licenses` the daemon's and
+`norite-voice -licenses` the voice program's — and every
 release archive carries them as `THIRD-PARTY-NOTICES.txt` alongside the binary.
 
 The name "Norite" and the project's branding are not licensed under the AGPL. Under section 7(e), no

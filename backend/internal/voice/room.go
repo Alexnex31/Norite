@@ -38,7 +38,66 @@ type room struct {
 	stop       chan struct{}
 	// panicked is set by the first panic in the room's selection, which alone is logged.
 	panicked atomic.Bool
+	// tick is the selection's working space, under mu, kept from one tick to the next.
+	tick tick
 }
+
+// tick is what one selection works in: the room's maps and lists, and a receiver's, emptied and filled
+// again at every tick rather than made. A selection runs ten times a second in every room, and made afresh
+// it was hundreds of allocations a tick in the process REST and the gateway share. Nothing here outlives
+// the tick: a slot map, a speaking list or a source's slots kept past it is a copy, made only when it
+// changed.
+type tick struct {
+	inRoom   map[*conn]bool
+	sources  []*source
+	loudness map[*source]float64
+	speaking map[snowflake.ID]string
+	conns    []*conn
+	// fills is, per source in sources' order, the slots it fills.
+	fills [][]*slot
+
+	// A receiver's.
+	candidates []*source
+	entries    []voiceproto.SlotEntry
+	heard      []string
+	// choose's and place's.
+	chosen, rest         []*source
+	taken, holding, want map[*source]bool
+	placed               map[*source]bool
+	free                 []*slot
+	fillOf               map[*source]int
+}
+
+// reset empties t for a tick, making what it has not made yet.
+func (t *tick) reset() {
+	if t.inRoom == nil {
+		t.inRoom, t.loudness, t.speaking = map[*conn]bool{}, map[*source]float64{}, map[snowflake.ID]string{}
+		t.taken, t.holding, t.want, t.placed = map[*source]bool{}, map[*source]bool{}, map[*source]bool{}, map[*source]bool{}
+		t.fillOf = map[*source]int{}
+		// Never nil, so that an empty one is sent as empty rather than as none.
+		t.entries, t.heard = []voiceproto.SlotEntry{}, []string{}
+	}
+	clear(t.inRoom)
+	clear(t.loudness)
+	clear(t.speaking)
+	clear(t.fillOf)
+	// Emptied as well as shortened, so that nothing keeps a connection or a source that left the room, and up
+	// to their capacity: a receiver's lists are as long as the last receiver's, and a longer one's entries
+	// stay behind that.
+	for _, l := range [...][]*source{t.sources, t.candidates, t.chosen, t.rest} {
+		clear(l[:cap(l)])
+	}
+	clear(t.conns[:cap(t.conns)])
+	clear(t.free[:cap(t.free)])
+	for i := range t.fills {
+		clear(t.fills[i][:cap(t.fills[i])])
+		t.fills[i] = t.fills[i][:0]
+	}
+	t.sources, t.conns = t.sources[:0], t.conns[:0]
+}
+
+// kinds are the slot kinds a receiver's cap is spent over, in that order.
+var kinds = [...]string{voiceproto.KindAudio, voiceproto.KindVideo}
 
 // selectEvery is how often a room chooses its slots again as loudness changes, and so how quickly a new
 // speaker takes a slot and the speaking indicator follows.
@@ -228,23 +287,34 @@ func (r *room) assign() []*conn {
 // assignLocked fills every receiver's slots, tells each source which slots it fills, and returns the
 // connections whose slot map or speaking list changed.
 func (r *room) assignLocked(now time.Time) []*conn {
-	fills := map[*source][]*slot{}
+	t := &r.tick
+	t.reset()
 	var moved []*conn
+	// Every source fills nothing until the selection says otherwise, a room gone included. In id order,
+	// which is the order a receiver's candidates are listed in.
+	for _, src := range r.sources {
+		t.sources = append(t.sources, src)
+	}
+	slices.SortFunc(t.sources, func(a, b *source) int { return cmp.Compare(a.id, b.id) })
+	for len(t.fills) < len(t.sources) {
+		t.fills = append(t.fills, nil)
+	}
+	for i, src := range t.sources {
+		t.fillOf[src] = i
+	}
 	if !r.gone {
 		panicHook("selection", nil)
 		// Only a connection that has said hello takes part, as a receiver or as a sender (takesPart).
-		inRoom := make(map[*conn]bool, len(r.conns))
+		inRoom := t.inRoom
 		for _, c := range r.conns {
 			inRoom[c] = c.takesPart()
 		}
-		sources := make([]*source, 0, len(r.sources))
-		loudness := make(map[*source]float64, len(r.sources))
-		speaking := map[snowflake.ID]string{}
-		for _, src := range r.sources {
+		// Those that do not take part are skipped rather than removed, so fills keeps its index.
+		loudness, speaking := t.loudness, t.speaking
+		for _, src := range t.sources {
 			if !inRoom[src.conn] {
 				continue
 			}
-			sources = append(sources, src)
 			l, sp := src.judge(now)
 			loudness[src] = l
 			if sp {
@@ -252,44 +322,44 @@ func (r *room) assignLocked(now time.Time) []*conn {
 				src.spoke = now
 			}
 		}
-		slices.SortFunc(sources, func(a, b *source) int { return cmp.Compare(a.id, b.id) })
 
 		// In id order, not the map's: each source's slots are then listed the same way tick after tick,
 		// which is what lets a tick that changed nothing publish nothing.
-		conns := make([]*conn, 0, len(r.conns))
 		for _, c := range r.conns {
-			conns = append(conns, c)
+			t.conns = append(t.conns, c)
 		}
-		slices.SortFunc(conns, func(a, b *conn) int { return cmp.Compare(a.id, b.id) })
+		slices.SortFunc(t.conns, func(a, b *conn) int { return cmp.Compare(a.id, b.id) })
 		// What every sender is asked for (M36a): the least any listener's downlink leaves each voice it
 		// hears speaking, and the most any listener's own link loses, one figure for the room.
 		least, worst, budgeted := 0, 0.0, false
-		for _, c := range conns {
+		for _, c := range t.conns {
 			sub := c.subscription()
 			changed := false
-			entries := []voiceproto.SlotEntry{}
+			entries := t.entries[:0]
 			// The cap is over the connection's slots of every kind together, as the contract says, so
 			// what one kind fills is spent before the next.
 			left := sub.cap
-			for _, kind := range []string{voiceproto.KindAudio, voiceproto.KindVideo} {
+			for _, kind := range kinds {
 				slots := c.slotsByKind()[kind]
 				if len(slots) == 0 {
 					continue
 				}
-				var candidates []*source
-				for _, src := range sources {
-					if inRoom[c] && src.kind == kind && r.mayReceive(c, src) && !sub.drop[src.conn.user] {
+				candidates := t.candidates[:0]
+				for _, src := range t.sources {
+					if inRoom[c] && inRoom[src.conn] && src.kind == kind && r.mayReceive(c, src) &&
+						!sub.drop[src.conn.user] {
 						candidates = append(candidates, src)
 					}
 				}
-				chosen := choose(candidates, sub, loudness, slots)
+				t.candidates = candidates
+				chosen := t.choose(candidates, sub, loudness, slots)
 				if n := sub.capOf(kind); n >= 0 {
 					chosen = chosen[:min(len(chosen), n)]
 				}
 				if left >= 0 {
 					chosen = chosen[:min(len(chosen), left)]
 				}
-				for _, s := range place(slots, chosen) {
+				for _, s := range t.place(slots, chosen) {
 					src := s.current()
 					if src == nil {
 						continue
@@ -297,13 +367,16 @@ func (r *room) assignLocked(now time.Time) []*conn {
 					if left > 0 {
 						left--
 					}
-					fills[src] = append(fills[src], s)
+					if i, ok := t.fillOf[src]; ok {
+						t.fills[i] = append(t.fills[i], s)
+					}
 					entries = append(entries, voiceproto.SlotEntry{
 						Slot: s.index, Kind: s.kind, Source: src.id,
 						User: src.conn.userText, Conn: src.conn.idText,
 					})
 				}
 			}
+			t.entries = entries
 			if c.setSlotMap(entries) {
 				changed = true
 			}
@@ -321,13 +394,14 @@ func (r *room) assignLocked(now time.Time) []*conn {
 				}
 				worst = max(worst, loss)
 			}
-			heard := make([]string, 0, len(speaking))
+			heard := t.heard[:0]
 			for user, text := range speaking {
 				if !r.excluded[c.user][user] {
 					heard = append(heard, text)
 				}
 			}
 			slices.Sort(heard)
+			t.heard = heard
 			if c.setSpeaking(heard) {
 				changed = true
 			}
@@ -342,17 +416,21 @@ func (r *room) assignLocked(now time.Time) []*conn {
 		if budgeted && least < voiceproto.MaxSendBitrate {
 			want.MaxBitrate = max(least, voiceproto.SendFloor)
 		}
-		for _, c := range conns {
+		for _, c := range t.conns {
 			c.setWant(want)
 		}
 	}
-	for _, src := range r.sources {
-		slots := fills[src]
-		// Only when it changed: most ticks change nothing, and a new slice per source per tick is garbage.
+	for i, src := range t.sources {
+		slots := t.fills[i]
+		// Only when it changed, and then a copy: most ticks change nothing, and fills is the next tick's.
 		if old := src.slots.Load(); old != nil && slices.Equal(*old, slots) {
 			continue
 		}
-		src.slots.Store(&slots)
+		var kept []*slot
+		if len(slots) > 0 {
+			kept = slices.Clone(slots)
+		}
+		src.slots.Store(&kept)
 	}
 	return moved
 }
@@ -360,9 +438,15 @@ func (r *room) assignLocked(now time.Time) []*conn {
 // choose orders the candidates for a receiver's slots: the users it pinned first, in the order it pinned
 // them, then everybody else from the loudest down. Whoever already holds one of these slots counts as
 // louder by incumbency and wins a tie; otherwise equal loudness keeps the order sources arrived in.
-func choose(candidates []*source, sub subscription, loudness map[*source]float64, slots []*slot) []*source {
-	chosen := make([]*source, 0, len(candidates))
-	taken := make(map[*source]bool, len(candidates))
+//
+// What it returns is the tick's, and holds until it is next called.
+func (t *tick) choose(candidates []*source, sub subscription, loudness map[*source]float64, slots []*slot) []*source {
+	if t.taken == nil {
+		t.reset()
+	}
+	chosen, taken, holding := t.chosen[:0], t.taken, t.holding
+	clear(taken)
+	clear(holding)
 	for _, user := range sub.pin {
 		for _, src := range candidates {
 			if src.conn.user == user && !taken[src] {
@@ -371,7 +455,6 @@ func choose(candidates []*source, sub subscription, loudness map[*source]float64
 			}
 		}
 	}
-	holding := make(map[*source]bool, len(slots))
 	for _, s := range slots {
 		if src := s.current(); src != nil {
 			holding[src] = true
@@ -383,7 +466,7 @@ func choose(candidates []*source, sub subscription, loudness map[*source]float64
 		}
 		return loudness[src]
 	}
-	rest := make([]*source, 0, len(candidates)-len(chosen))
+	rest := t.rest[:0]
 	for _, src := range candidates {
 		if !taken[src] {
 			rest = append(rest, src)
@@ -404,7 +487,9 @@ func choose(candidates []*source, sub subscription, loudness map[*source]float64
 		}
 		return 0
 	})
-	return append(chosen, rest...)
+	t.rest = rest
+	t.chosen = append(chosen, rest...)
+	return t.chosen
 }
 
 // mayReceive says whether c may be sent src at all: never its own user's tracks, and never a user the
@@ -416,23 +501,28 @@ func (r *room) mayReceive(c *conn, src *source) bool {
 // place puts the first len(slots) of chosen, in order of preference, into slots. A source already in a slot
 // stays in it, so a receiver's slots change only as much as the choice does; a source no longer chosen
 // leaves its slot, and newcomers fill the slots left free in order.
-func place(slots []*slot, chosen []*source) []*slot {
+func (t *tick) place(slots []*slot, chosen []*source) []*slot {
 	if len(chosen) > len(slots) {
 		chosen = chosen[:len(slots)]
 	}
-	want := make(map[*source]bool, len(chosen))
+	if t.want == nil {
+		t.reset()
+	}
+	want, placed := t.want, t.placed
+	clear(want)
+	clear(placed)
 	for _, src := range chosen {
 		want[src] = true
 	}
-	placed := make(map[*source]bool, len(chosen))
-	var free []*slot
+	t.free = t.free[:0]
 	for _, s := range slots {
 		if cur := s.current(); cur != nil && want[cur] && !placed[cur] {
 			placed[cur] = true
 			continue
 		}
-		free = append(free, s)
+		t.free = append(t.free, s)
 	}
+	free := t.free
 	for _, src := range chosen {
 		if placed[src] {
 			continue

@@ -15,6 +15,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/Alexnex31/Norite/daemon/ipc"
+	"github.com/Alexnex31/Norite/daemon/termsafe"
 )
 
 // The GlobalShortcuts portal (xdg-desktop-portal 1.16), which the desktop and not Norite owns: it suggests
@@ -218,7 +219,7 @@ func bound(list dbus.Variant) Status {
 			continue
 		}
 		if desc, _ := opts["trigger_description"].Value().(string); desc != "" {
-			return Status{State: ipc.VoiceHotkeyRegistered, Trigger: cut(desc, maxTrigger)}
+			return Status{State: ipc.VoiceHotkeyRegistered, Trigger: termsafe.Cut(desc, maxTrigger)}
 		}
 	}
 	return Status{State: ipc.VoiceHotkeyRegistered, Reason: "the desktop names no key for it: bind Norite's " +
@@ -302,16 +303,3 @@ func token() string {
 	_, _ = rand.Read(b)
 	return "norite_" + hex.EncodeToString(b)
 }
-
-// cut is s cut to at most n bytes, on a character's boundary.
-func cut(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }

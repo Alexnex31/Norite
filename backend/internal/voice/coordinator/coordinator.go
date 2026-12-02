@@ -82,6 +82,14 @@ var beforeProvision func()
 // newer join of the same device is staged.
 var beforeReplace func()
 
+// afterDeviceRead is the same inside the replacing, between its read of the device's rows and what it does
+// under the lock, where an older join establishing in between is staged.
+var afterDeviceRead func()
+
+// beforeEstablish is the same between a join's record and its establishing, where a newer join of the
+// device finding its row is staged.
+var beforeEstablish func()
+
 // endWithin bounds an end the gateway asks for from a goroutine of its own.
 const endWithin = 10 * time.Second
 
@@ -122,8 +130,13 @@ type Coordinator struct {
 	// calls are the established calls this process holds, by session, and joining the joins under way.
 	calls   map[string]*call
 	joining map[string]*call
-	// inGuild counts both, per guild, so a re-check of a guild with nothing here costs a map read.
-	inGuild  map[snowflake.ID]int
+	// The same calls, joins under way included, by guild, by connection and by device, from register until
+	// forgetLocked. A re-check, the SFU's close and a join's replacing each read the calls they concern, not
+	// every call the process holds under its one lock: a room of twenty closing walked them all twenty times
+	// (Phase E's /code-review). A re-check of a guild with nothing here costs a map read.
+	inGuild  map[snowflake.ID]map[*call]struct{}
+	byConn   map[snowflake.ID]*call
+	onDevice map[device]map[*call]struct{}
 	rechecks map[snowflake.ID]*recheckState
 
 	// rows orders the writes of one call's row with their events, keyed by connection (rowLock): each event
@@ -181,6 +194,12 @@ type call struct {
 	rechecked bool
 }
 
+// device is an account's device, whose newest join wins.
+type device struct {
+	user snowflake.ID
+	id   string
+}
+
 type recheckState struct{ again bool }
 
 // New builds a coordinator. It reads nothing until the first join, which follows readiness and so the
@@ -203,7 +222,9 @@ func New(opts Options) (*Coordinator, error) {
 		log:      opts.Logger.With().Str("subsystem", "voice").Logger(),
 		calls:    map[string]*call{},
 		joining:  map[string]*call{},
-		inGuild:  map[snowflake.ID]int{},
+		inGuild:  map[snowflake.ID]map[*call]struct{}{},
+		byConn:   map[snowflake.ID]*call{},
+		onDevice: map[device]map[*call]struct{}{},
 		rechecks: map[snowflake.ID]*recheckState{},
 	}
 	if opts.Bus != nil {
@@ -360,6 +381,10 @@ func (c *Coordinator) Join(
 			code = gatewayproto.VoiceUnavailable
 		}
 		return refuse(code)
+	}
+
+	if beforeEstablish != nil {
+		beforeEstablish()
 	}
 
 	// Ended while it was under way: by its session going, a leave, or a re-check finding the right gone.
@@ -590,8 +615,23 @@ func (c *Coordinator) register(cl *call) bool {
 		return false
 	}
 	c.joining[cl.session] = cl
-	c.inGuild[cl.guild]++
+	addTo(c.inGuild, cl.guild, cl)
+	addTo(c.onDevice, device{cl.user, cl.device}, cl)
+	c.byConn[cl.conn] = cl
 	return true
+}
+
+func addTo[K comparable](m map[K]map[*call]struct{}, k K, cl *call) {
+	if m[k] == nil {
+		m[k] = map[*call]struct{}{}
+	}
+	m[k][cl] = struct{}{}
+}
+
+func removeFrom[K comparable](m map[K]map[*call]struct{}, k K, cl *call) {
+	if delete(m[k], cl); len(m[k]) == 0 {
+		delete(m, k)
+	}
 }
 
 // unregister forgets a join that did not become a call.
@@ -634,61 +674,83 @@ func (c *Coordinator) take(sessionID, why string) *call {
 }
 
 func (c *Coordinator) forgetLocked(cl *call) {
-	if c.inGuild[cl.guild]--; c.inGuild[cl.guild] <= 0 {
-		delete(c.inGuild, cl.guild)
-	}
+	removeFrom(c.inGuild, cl.guild, cl)
+	removeFrom(c.onDevice, device{cl.user, cl.device}, cl)
+	delete(c.byConn, cl.conn)
 }
 
 // replace ends the joining session's own call, and every call its device holds on any session: a restarted
 // daemon's new session takes over from the one its previous run left behind for the resume window.
 //
 // The device's newest join wins, by its connection id, which is minted as the join starts and orders in
-// time. A join the device has under way on another session is canceled, so it does not establish a call
-// after this one: its row may not be written yet, so the listing below cannot find it. A join that finds
-// the device has a newer one, under way or established, ends nothing and reports false: it is the one
-// replaced (M33's /code-review). The ends run at once, since one that says why waits a moment for the
-// reason to leave, and this is on the join's path.
+// time. A join that finds the device has a newer one, under way or established, ends nothing and reports
+// false: it is the one replaced (M33's /code-review). So does one that cannot read the device's calls,
+// which would otherwise leave an older call up beside it or end a newer one on another replica. Whatever
+// refuses is decided before anything is canceled or taken, so a refused join leaves the books as it found
+// them (Phase E's /code-review).
+//
+// What this process holds of the device's is found in its books, under the lock: an older join under way
+// is canceled, since its row may not be written yet, and an older call is taken and ended, since one that
+// recorded and established after the rows were read is in neither (Phase E's second /code-review). The
+// rows end every other connection they name: another replica's calls, a row its call outlived, and an
+// older join that has recorded its row, which is ended now rather than when it ends itself, so that its
+// connection no longer holds the account's place in the room as this one provisions (Phase E's third
+// /code-review). The ends run at once, since one that says why waits a moment for the reason to leave, and
+// this is on the join's path.
 func (c *Coordinator) replace(ctx context.Context, joining *call) bool {
-	sameDevice := func(o *call) bool {
-		return o != joining && o.user == joining.user && o.device == joining.device
-	}
-	c.mu.Lock()
-	for _, set := range []map[string]*call{c.joining, c.calls} {
-		for _, o := range set {
-			if sameDevice(o) && o.conn > joining.conn {
-				c.mu.Unlock()
-				return false
-			}
-		}
-	}
-	for _, j := range c.joining {
-		if sameDevice(j) && j.canceled == "" {
-			j.canceled = canceledByReplace
-		}
-	}
-	c.mu.Unlock()
-	ending := map[*call]string{}
-	if cl := c.take(joining.session, ""); cl != nil {
-		ending[cl] = ""
-	}
 	rows, err := c.q.ListVoiceStatesOfDevice(ctx, db.ListVoiceStatesOfDeviceParams{
 		UserID: int64(joining.user), DeviceID: joining.device,
 	})
 	if err != nil {
 		c.log.Error().Err(err).Msg("a voice join could not list its device's calls")
+		return false
 	}
 	for _, r := range rows {
 		// A newer call of the device's, on another replica, is not this join's to end.
 		if snowflake.ID(r.ConnectionID) > joining.conn {
 			return false
 		}
-		// Taken from this process's books if it is one of its sessions; a call on another replica is that
-		// replica's to forget, and its end finds the row gone.
-		if r.SessionID != joining.session {
-			c.take(r.SessionID, canceledByReplace)
+	}
+	if afterDeviceRead != nil {
+		afterDeviceRead()
+	}
+	ending := map[*call]string{}
+	c.mu.Lock()
+	same := c.onDevice[device{joining.user, joining.device}]
+	for o := range same {
+		if o != joining && o.conn > joining.conn {
+			c.mu.Unlock()
+			return false
 		}
-		ending[&call{conn: snowflake.ID(r.ConnectionID), guild: snowflake.ID(r.GuildID),
-			channel: snowflake.ID(r.ChannelID), user: snowflake.ID(r.UserID)}] = endedReplaced
+	}
+	for o := range same {
+		switch {
+		case o == joining:
+		case c.joining[o.session] == o:
+			if o.canceled == "" {
+				o.canceled = canceledByReplace
+			}
+		case c.calls[o.session] == o:
+			delete(c.calls, o.session)
+			c.forgetLocked(o)
+			// The session's own call ends saying nothing, as a leave does.
+			why := endedReplaced
+			if o.session == joining.session {
+				why = ""
+			}
+			ending[o] = why
+		}
+	}
+	c.mu.Unlock()
+	taken := make(map[snowflake.ID]bool, len(ending))
+	for o := range ending {
+		taken[o.conn] = true
+	}
+	for _, r := range rows {
+		if !taken[snowflake.ID(r.ConnectionID)] {
+			ending[&call{conn: snowflake.ID(r.ConnectionID), guild: snowflake.ID(r.GuildID),
+				channel: snowflake.ID(r.ChannelID), user: snowflake.ID(r.UserID)}] = endedReplaced
+		}
 	}
 	c.endEach(ctx, ending)
 	return true
@@ -719,19 +781,14 @@ func (c *Coordinator) ConnectionClosed(conn snowflake.ID) {
 	if c.closed {
 		return
 	}
-	for _, j := range c.joining {
-		if j.conn == conn && j.canceled == "" {
-			j.canceled = canceledByClose
-		}
-	}
-	var cl *call
-	for _, held := range c.calls {
-		if held.conn == conn {
-			cl = held
-			break
-		}
-	}
+	cl := c.byConn[conn]
 	if cl == nil {
+		return
+	}
+	if c.calls[cl.session] != cl {
+		if cl.canceled == "" {
+			cl.canceled = canceledByClose
+		}
 		return
 	}
 	delete(c.calls, cl.session)

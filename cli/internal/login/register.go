@@ -203,7 +203,7 @@ func (r *Registrar) newPassword() (string, error) {
 	if password == "" {
 		return "", errors.New("a password is required")
 	}
-	again, err := r.ReadSecret("Password, again: ")
+	again, err := r.ReadSecret("Password (again): ")
 	if err != nil {
 		return "", err
 	}
