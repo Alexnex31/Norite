@@ -403,28 +403,24 @@ func (s *Setup) standing(ctx context.Context, instance, userID string, daemon da
 	settled := time.Now().Add(s.settle())
 	for {
 		res, err := probe(ctx, c, instance)
-		id := ""
-		if err == nil {
-			id = accountIn(res)
-		}
-		var re *ipc.RelayError
+		answer, re := classify(res, err, userID)
 		switch {
-		case err == nil && res.Status == http.StatusUnauthorized:
+		case answer == probeRefused:
 			// Refused again after the relay's renewal: the session is ending it.
 			return signInRefused, "", ""
-		case id == userID:
+		case answer == probeAccount:
 			return signInAccepted, "", ""
-		case id != "":
+		case answer == probeOtherAccount:
 			// Signed in to this instance as somebody else than the record names: a daemon that has not read
 			// the store since another `norite login`.
 			return signInUnknown, "the daemon is signed in to it as another account than this machine's " +
 				"record names", "`norite daemon status` says which."
-		case err == nil:
+		case answer == probeNoAccount:
 			// A 503 while the instance migrates, a 429, a proxy's 502, or a 200 that is not the instance's
 			// answer, such as a captive portal's page: answered before the token is looked at, so they say
 			// nothing of the sign-in.
 			return signInUnknown, answeredWith(res), instanceNext
-		case errors.As(err, &re) && re.Code == ipc.RelayNotSignedIn:
+		case answer == probeRelay && re.Code == ipc.RelayNotSignedIn:
 			if time.Now().Before(settled) {
 				if err := s.pause(ctx); err != nil {
 					return signInUnknown, termsafe.Text(err.Error()), instanceNext
@@ -442,6 +438,45 @@ func (s *Setup) standing(ctx context.Context, instance, userID string, daemon da
 // long enough for it to read a sign-in stored a moment ago, which it is told of at once, and no longer than
 // the wait for the daemon itself.
 func (s *Setup) settle() time.Duration { return min(s.wait(), 3*time.Second) }
+
+// probeAnswer is what one probe says of a sign-in, read once for standing and awaitSignIn, which decide
+// differently from it.
+type probeAnswer int
+
+const (
+	// probeAccount: the instance answered with the account the record names.
+	probeAccount probeAnswer = iota
+	// probeRefused: a 401, which the relay passes on only for a renewed sign-in refused again.
+	probeRefused
+	// probeOtherAccount: the daemon is signed in to the instance as another account.
+	probeOtherAccount
+	// probeNoAccount: an answer carrying no account, a 503, a 429, a portal's page.
+	probeNoAccount
+	// probeRelay: the daemon answered instead of the instance, in the RelayError classify returns.
+	probeRelay
+	// probeFailed: nothing answered, the attachment having ended or the probe timed out.
+	probeFailed
+)
+
+// classify reads one probe's result and error against userID, the account the record names.
+func classify(res ipc.Result, err error, userID string) (probeAnswer, *ipc.RelayError) {
+	var re *ipc.RelayError
+	switch {
+	case errors.As(err, &re):
+		return probeRelay, re
+	case err != nil:
+		return probeFailed, nil
+	case res.Status == http.StatusUnauthorized:
+		return probeRefused, nil
+	}
+	switch id := accountIn(res); {
+	case id != "" && id == userID:
+		return probeAccount, nil
+	case id != "":
+		return probeOtherAccount, nil
+	}
+	return probeNoAccount, nil
+}
 
 // accountIn is the id of the account res says the daemon is signed in as, or "" for an answer carrying
 // none.
@@ -687,25 +722,21 @@ func (s *Setup) awaitSignIn(ctx context.Context, c daemonclient.Caller, instance
 	deadline time.Time) error {
 	for {
 		res, err := probe(ctx, c, instance)
-		id := ""
-		if err == nil {
-			id = accountIn(res)
-		}
-		var re *ipc.RelayError
+		answer, re := classify(res, err, userID)
 		// What the wait ends on, past the deadline: the last thing heard.
 		var last error
 		switch {
-		case id == userID:
+		case answer == probeAccount:
 			return nil
-		case err == nil && res.Status == http.StatusUnauthorized:
+		case answer == probeRefused:
 			return errors.New("the instance refused the daemon's sign-in; `norite login` signs in again")
-		case id != "":
+		case answer == probeOtherAccount:
 			last = errors.New("stopped waiting: the daemon is still signed in to the instance as another " +
 				"account; `norite daemon status` says which")
-		case err == nil:
+		case answer == probeNoAccount:
 			// A 503 while the instance migrates, a 429, a portal's 200: passing, maybe, so waited out.
 			last = errors.New("stopped waiting: " + answeredWith(res))
-		case !errors.As(err, &re):
+		case answer == probeFailed:
 			return fmt.Errorf("%w: %s", errDaemonGone, termsafe.Text(err.Error()))
 		case re.Code == ipc.RelayUnreachable:
 			// Said as the relay says it, which already names the instance: "could not reach the instance: …".
