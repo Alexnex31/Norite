@@ -687,6 +687,10 @@ func (m *media) reconfigure(stamp uint64) {
 // takeDSP makes the chain once the module has compiled, without waiting for it. The reference starts at
 // the stamp of the frame it first processes: AEC3 pairs the two directions by count, so starting further
 // back would make it estimate a delay that is not there, on top of the devices' own.
+//
+// It is made with the processing wanted now, a change reconfigure is still spacing out included: made with
+// the settings before it, it was reported running and made again a few frames later, a second instance on
+// the sender's path and a report of processing nobody wanted any more.
 func (m *media) takeDSP(stamp uint64) {
 	if m.taken || m.s.dspDone == nil {
 		return
@@ -698,6 +702,8 @@ func (m *media) takeDSP(stamp uint64) {
 	}
 	m.taken = true
 	m.module = m.s.dsp
+	m.settings = m.s.ctl.wanted(m.settings)
+	m.echo.Store(m.settings.EchoCancellation)
 	if m.s.dspErr != nil {
 		why := voiceipc.CutReason("the audio processing could not start, so the microphone goes unprocessed: " +
 			m.s.dspErr.Error())

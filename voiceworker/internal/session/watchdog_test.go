@@ -955,6 +955,46 @@ func TestChangesOfProcessingAreSpaced(t *testing.T) {
 	}
 }
 
+// settingsModule makes marking chains and notes the settings of each.
+type settingsModule struct {
+	dsp.Module
+	made *[]dsp.Settings
+}
+
+func (m settingsModule) NewChain(_ context.Context, settings dsp.Settings) (dsp.Chain, error) {
+	*m.made = append(*m.made, settings)
+	return marking{}, nil
+}
+
+// The first chain is made with the processing wanted when the module is ready, a change still being spaced
+// out included, and not made again for it (Phase E's /code-review).
+func TestTheFirstChainIsMadeWithTheNewestChange(t *testing.T) {
+	var made []dsp.Settings
+	done := make(chan struct{})
+	close(done)
+	s := &Session{opts: Options{Log: io.Discard}, ctl: newControl(dsp.AllOn()), dspDone: done,
+		dsp: settingsModule{made: &made}}
+	// A change taken up a frame ago, so the next one waits out reconfigureFrames.
+	m := &media{s: s, settings: dsp.AllOn(), remade: true}
+	want := dsp.Settings{NoiseSuppression: true}
+	s.ctl.want.Store(&want)
+	for stamp := range uint64(2 * reconfigureFrames) {
+		m.takeDSP(stamp)
+		m.reconfigure(stamp)
+	}
+	if len(made) != 1 || made[0] != want {
+		t.Errorf("chains made with %+v, want one with %+v", made, want)
+	}
+	select {
+	case got := <-s.ctl.dspOut:
+		if got != running(want) {
+			t.Errorf("reported %+v, want %+v", got, running(want))
+		}
+	default:
+		t.Error("the chain made was not reported")
+	}
+}
+
 // Echo cancellation turned off stops the reference, and its stamp with it, and a change after that is still
 // taken up (M34's Mac pass: spaced by the stamp, turning echo cancellation back on never took).
 func TestAChangeAfterEchoCancellationOffIsTakenUp(t *testing.T) {
