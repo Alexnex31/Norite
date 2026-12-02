@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,7 +156,21 @@ func TestAnotherProgramUnderAnInodeAlreadySeenIsStarted(t *testing.T) {
 	}
 }
 
-// A voice session puts the restart off, as it puts off an update.
+// counting is a program that says version and notes each run in the file runs returns the count of.
+func counting(t *testing.T, version string) (script string, runs func() int) {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "runs")
+	return "#!/bin/sh\necho run >>'" + log + "'\necho " + version + "\n", func() int {
+		b, err := os.ReadFile(log) //nolint:gosec // the test's own file
+		if err != nil {
+			return 0
+		}
+		return strings.Count(string(b), "run\n")
+	}
+}
+
+// A voice session puts the restart off, as it puts off an update, and nothing is run while it lasts: the
+// program was started once a minute through a whole call (Phase E's /code-review).
 func TestAVoiceSessionPutsTheRestartOff(t *testing.T) {
 	w := newWorld(t)
 	packaged(t, w)
@@ -163,13 +178,39 @@ func TestAVoiceSessionPutsTheRestartOff(t *testing.T) {
 	u := w.updater("0.1.0", atProgram(w))
 	watching(t, u)
 
-	packageUpgrade(t, w, "#!/bin/sh\necho 0.1.1\n")
+	script, runs := counting(t, "0.1.1")
+	packageUpgrade(t, w, script)
 	if w.restartedWithin(200 * time.Millisecond) {
 		t.Fatal("restarted during a voice session")
+	}
+	if n := runs(); n != 0 {
+		t.Fatalf("the program was run %d times during the voice session", n)
 	}
 	w.busy.Store(false)
 	if !w.restartedWithin(5 * time.Second) {
 		t.Fatal("not restarted once the session ended")
+	}
+}
+
+// A program that runs and says something that is not a version is noted, and not run again every minute
+// to say it again.
+func TestAProgramThatSaysNoVersionIsRunOnce(t *testing.T) {
+	w := newWorld(t)
+	packaged(t, w)
+	u := w.updater("0.1.0", atProgram(w))
+	watching(t, u)
+
+	script, runs := counting(t, "not-a-version")
+	packageUpgrade(t, w, script)
+	if w.restartedWithin(200 * time.Millisecond) {
+		t.Fatal("restarted for a program that says no version")
+	}
+	if n := runs(); n != 1 {
+		t.Fatalf("the program was run %d times, want once", n)
+	}
+	packageUpgrade(t, w, "#!/bin/sh\necho 0.1.1\n")
+	if !w.restartedWithin(5 * time.Second) {
+		t.Fatal("the next program installed was not started")
 	}
 }
 

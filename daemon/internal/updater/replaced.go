@@ -32,7 +32,9 @@ var replacedEvery = time.Minute
 //
 // A file changed half-way through a package manager's write either is not the same file yet or does not run
 // and say a version; both are looked at again a minute later. A reinstall of the same version is noted and
-// not restarted for. A voice session puts the restart off, as it puts off an update (architecture.md §6).
+// not restarted for, and so is a program that runs and says something that is not a version, which it would
+// say again every minute. A voice session puts the restart off, as it puts off an update (architecture.md
+// §6), and nothing is run while it lasts: the program would be started once a minute through a whole call.
 func (u *Updater) watchReplaced(ctx context.Context) {
 	seen := u.program
 	if seen == nil || u.installs || u.opts.GOOS == "windows" || u.current == (gatewayproto.Version{}) ||
@@ -48,7 +50,7 @@ func (u *Updater) watchReplaced(ctx context.Context) {
 		case <-tick.C:
 		}
 		now, err := os.Stat(u.opts.Program)
-		if err != nil || sameProgram(seen, now) {
+		if err != nil || sameProgram(seen, now) || (u.opts.Busy != nil && u.opts.Busy()) {
 			continue
 		}
 		said, err := reportedVersion(ctx, u.opts.Program)
@@ -56,14 +58,8 @@ func (u *Updater) watchReplaced(ctx context.Context) {
 			continue
 		}
 		version, err := gatewayproto.ParseVersion(said)
-		if err != nil {
-			continue
-		}
-		if version == u.current {
+		if err != nil || version == u.current {
 			seen = now
-			continue
-		}
-		if u.opts.Busy != nil && u.opts.Busy() {
 			continue
 		}
 		u.mu.Lock()
