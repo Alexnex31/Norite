@@ -337,13 +337,9 @@ func (v *Voice) change(apply func(p *prefs, account string) error) (ipc.VoiceSta
 	if v.opts.Account == nil {
 		return v.Status(), &Refusal{Msg: v.opts.Unavailable, Unavailable: true}
 	}
-	signIn, err := v.opts.Account()
-	switch {
-	case errors.Is(err, ErrSignInPending):
-		return v.Status(), &Refusal{Msg: "the daemon has not read its sign-in yet; ask again in a moment",
-			Pending: true}
-	case err != nil:
-		return v.Status(), &Refusal{Msg: "nobody is signed in to this daemon; sign in with `norite login`"}
+	signIn, refused := v.signIn()
+	if refused != nil {
+		return v.Status(), refused
 	}
 	v.mu.Lock()
 	p := v.prefs.live()
@@ -723,19 +719,28 @@ func (v *Voice) JoinWith(ctx context.Context, channel string, req ipc.VoiceJoinR
 // leave that has read the call and not yet ended it (M36's /code-review).
 var beforeJoinTurn, beforeLeaving func()
 
+// signIn is the sign-in a change or a join is made under, or why there is none to make it under: one that
+// has not been read yet, which asking again in a moment answers, apart from nobody signed in.
+func (v *Voice) signIn() (SignIn, *Refusal) {
+	signIn, err := v.opts.Account()
+	switch {
+	case errors.Is(err, ErrSignInPending):
+		return SignIn{}, &Refusal{Msg: "the daemon has not read its sign-in yet; ask again in a moment", Pending: true}
+	case err != nil:
+		return SignIn{}, &Refusal{Msg: "nobody is signed in to this daemon; sign in with `norite login`"}
+	}
+	return signIn, nil
+}
+
 // join is a join, the person's with rj nil, or an attempt of rejoin rj.
 func (v *Voice) join(ctx context.Context, channel string, req ipc.VoiceJoinRequest, rj *rejoin) (ipc.VoiceStatus, error) {
 	processing := req.VoiceJoin
 	if v.opts.Signaler == nil {
 		return v.Status(), &Refusal{Msg: v.opts.Unavailable, Unavailable: true}
 	}
-	signIn, err := v.opts.Account()
-	switch {
-	case errors.Is(err, ErrSignInPending):
-		return v.Status(), &Refusal{Msg: "the daemon has not read its sign-in yet; ask again in a moment",
-			Pending: true}
-	case err != nil:
-		return v.Status(), &Refusal{Msg: "nobody is signed in to this daemon; sign in with `norite login`"}
+	signIn, refused := v.signIn()
+	if refused != nil {
+		return v.Status(), refused
 	}
 	// The instance said it runs no voice server (M37's D8): refused here, as op 4 would refuse it, before a
 	// worker starts or an offer is made for a call that cannot exist.
