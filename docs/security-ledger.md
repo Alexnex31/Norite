@@ -1737,6 +1737,16 @@ carries the condition that would reopen it.
   programs can make it, and any of them can ask GitHub directly. One check or download runs at a time.
 - **Reopens if**: the request is ever reachable from the port for scripts, or from an instance.
 
+### A program installed over a packaged daemon that says no version is never started
+- **Raised**: Phase E's `/security-sweep`, before `v0.2.0`
+- **Verdict**: not a vulnerability
+- **Why**: `watchReplaced` notes a program at the daemon's own path that runs and prints no version, and
+  the daemon goes on as it is until the file changes again or the next start. Only something that can
+  write that path puts one there, which already runs as the account (the state directory's entry above),
+  and a file a package manager is still writing does not start, so it is looked at again a minute later.
+- **Reopens if**: the watch comes to start a program without reading its version, or to read the version
+  from anything but the program at the daemon's own path.
+
 ## M26 — Pion SFU core
 
 ### A sender claiming to be loud wins a slot
@@ -1806,6 +1816,16 @@ carries the condition that would reopen it.
   it. The server's exclusion keeps an excluded user out of both lists.
 - **Reopens if**: M70 decides a blocked user must not learn the blocker is in the call, which the
   exclusion as it stands does not cover in that direction.
+
+### A room keeps its selection's working space for as long as it lasts
+- **Raised**: Phase E's `/security-sweep`, before `v0.2.0`
+- **Verdict**: not a vulnerability
+- **Why**: `room.tick` keeps its maps and lists at the largest the room has been and empties them every
+  tick, clearing what pointed at a connection that left. That is bounded by `voiceproto.MaxRoom`
+  connections, the tracks each offer declares (`maxTracks`) and the slots each negotiated, and the room
+  goes, its working space with it, when its last connection leaves (`SFU.forget`).
+- **Reopens if**: a room's size stops being bounded by `MaxRoom`, or a room comes to outlive its last
+  connection.
 
 ## M27 — Embedded TURN plus STUN
 
@@ -2331,6 +2351,16 @@ carries the condition that would reopen it.
   on every join for a preference of the guild's.
 - **Reopens if**: lowering `user_limit` comes to end the calls past it, or the limit comes to bound
   something other than a guild's own preference (a paid tier, a stage's audience, M105).
+
+### An account's two machines that send one device id end each other's calls
+- **Raised**: Phase E's `/security-sweep`, before `v0.2.0`
+- **Verdict**: not a vulnerability
+- **Why**: `replace()` finds what a join ends by the joining session's own account and device, in its books
+  (`onDevice`) and in `ListVoiceStatesOfDevice(user_id, device_id)`. The device id is the client's own, sent
+  at sign-in and held to 128 bytes, so two machines claiming one are one account's, and what a join ends is
+  that account's own call, which the newest-join rule ends on purpose. No path reaches another account's.
+- **Reopens if**: a join comes to read the account or the device from the request rather than the session,
+  or one device id comes to name a device across accounts.
 
 
 ## M36 — Voice auto-rejoin
