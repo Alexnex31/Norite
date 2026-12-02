@@ -24,14 +24,17 @@ const maxMarker = 64
 // updates it. The daemon never writes a binary a package manager installed: two updaters on one file is a
 // package manager that no longer knows what it installed. It checks, says a release is out, and names the
 // command.
+//
+// On Windows the command comes between a stop and a start: a running program's file cannot be replaced
+// there, and the daemon is running whenever this is read. Scoop refuses an update while it runs.
 var packagedBy = map[string]string{
 	"apt":      "Norite's APT repository installed it, so `sudo apt update && sudo apt upgrade` updates it",
 	"rpm":      "Norite's RPM repository installed it, so `sudo dnf upgrade norite` updates it (`sudo zypper update norite` on openSUSE)",
 	"pacman":   "Norite's pacman repository installed it, so `sudo pacman -Syu` updates it",
 	"aur":      "the AUR installed it, so an AUR helper updates it (`yay -Syu`, for one)",
 	"homebrew": "Homebrew installed it, so `brew upgrade norite` updates it",
-	"scoop":    "Scoop installed it, so `scoop update norite` updates it",
-	"winget":   "winget installed it, so `winget upgrade Norite.Norite` updates it",
+	"scoop":    "Scoop installed it, so `norite daemon stop`, `scoop update norite`, then `norite daemon start` updates it",
+	"winget":   "winget installed it, so `norite daemon stop`, `winget upgrade Norite.Norite`, then `norite daemon start` updates it",
 	"nix":      "Nix installed it, so the configuration that installed it updates it",
 }
 

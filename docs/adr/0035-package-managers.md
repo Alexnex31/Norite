@@ -68,7 +68,8 @@ copyright file names Alexandre Duffez, as every source file's SPDX header does. 
 | nixpkgs | `norite`, `norite-server` | a pull request, opened; its merge is the reviewers' |
 
 winget's moderators approve each release's pull request, usually within days. That is review of a
-manifest, not a decision about the project, and it is why winget is here and Snap is not.
+manifest, not a decision about the project, and it is why winget is here and Snap is not. **winget is not
+ready yet** at `v0.2.0`, and the Windows guide says so.
 
 **Later, each with a home:**
 - **Snap, M78b** (M37a until 2026-12-01). Strict confinement is a port: it moves `$HOME`, so M3's and
@@ -135,8 +136,8 @@ and names the command that installs it:
 | our pacman repository | `sudo pacman -Syu` |
 | the AUR | your AUR helper, e.g. `yay -Syu` |
 | Homebrew | `brew upgrade norite` |
-| Scoop | `scoop update norite` |
-| winget | `winget upgrade Norite.Norite` |
+| Scoop | `norite daemon stop`, `scoop update norite`, then `norite daemon start` |
+| winget | `norite daemon stop`, `winget upgrade Norite.Norite`, then `norite daemon start` |
 | Nix | the Nix configuration that installed it |
 
 **How the daemon knows.** One binary goes into every Linux format, so it cannot know from itself. Each
@@ -157,8 +158,9 @@ yet runnable is looked at again, and a voice session puts it off. Only a package
 updater restarts its own installs, and a development build is replaced by somebody who did not ask for a
 restart. Walked in a Debian container from a `.deb` of 0.1.1 to one of 0.1.2: the same process was 0.1.2
 56 seconds later. **Not on Windows**, where a running program's file cannot be replaced in place; whether
-winget and Scoop stop, refuse or wait for a running daemon is unverified, and their guide says to run
-`norite daemon stop` before upgrading until it is.
+winget and Scoop stop, refuse or wait for a running daemon is unverified (Scoop's own code refuses), so
+the daemon's message and the Windows guide both put the upgrade between `norite daemon stop` and
+`norite daemon start` until it is.
 
 **A service must name a path the manager keeps.** `norite daemon install` resolved the daemon through
 links, so under Homebrew it recorded the version's own directory, which `brew upgrade` deletes. It now

@@ -88,7 +88,9 @@ work. Everything else is a command too: `norite guild list`, `norite message lis
 
 - **Updates install themselves.** Once a day the daemon looks for a release, verifies its signature on your
   PC and installs it. `norite update status` says where that stands, and `norite update mode notify` makes
-  it ask first.
+  it ask first. **Installed with Scoop**, it is Scoop's to update, and Scoop refuses while the daemon runs:
+  `norite daemon stop`, `scoop update norite`, then `norite daemon start`. **The winget package is not ready
+  yet**: install with the line above.
 - **Signing out**: `norite logout`.
 - **Removing it**: run the installer again with `-Uninstall`. Your account stays on the instance.
 - **Where things are**:
