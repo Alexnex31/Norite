@@ -4,7 +4,9 @@
 package voice
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -183,7 +185,7 @@ func TestIncumbencyKeepsASlotAgainstAVoiceALittleLouder(t *testing.T) {
 	s := &slot{}
 	s.assign(c)
 	pick := func(lb, lc float64) *source {
-		return choose([]*source{b, c}, noSubscription, map[*source]float64{b: lb, c: lc}, []*slot{s})[0]
+		return (&tick{}).choose([]*source{b, c}, noSubscription, map[*source]float64{b: lb, c: lc}, []*slot{s})[0]
 	}
 	if got := pick(10, 9); got != c {
 		t.Fatal("a voice a tenth louder took the slot from its holder")
@@ -305,6 +307,86 @@ func TestAQuietTickPublishesNothing(t *testing.T) {
 	for _, src := range r.sources {
 		if src.slots.Load() != before[src] {
 			t.Fatal("a tick that changed nothing published a new slice")
+		}
+	}
+}
+
+// A tick works in the room's own space, so one that changes nothing makes nothing: ten a second in every
+// room, made afresh it was hundreds of allocations a tick in the process REST and the gateway share (Phase
+// E's /code-review). Counted, in a full room.
+func TestAQuietTickMakesNothing(t *testing.T) {
+	r := benchRoom(voiceproto.MaxRoom, voiceproto.ListenerSlots)
+	now := time.Now()
+	tick := func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.assignLocked(now)
+	}
+	tick()
+	tick()
+	if n := testing.AllocsPerRun(20, tick); n > 0 {
+		t.Errorf("a tick that changed nothing made %.0f allocations", n)
+	}
+}
+
+// What a connection keeps of a tick, its slot map and who it hears speaking, is its own copy and never the
+// space the next receiver's are built in: each receiver's lists differ, by its own voice and by whom the
+// server excluded for it. Staged so that the receiver built first hears differently from every other.
+func TestEachReceiverKeepsItsOwnLists(t *testing.T) {
+	r := benchRoom(8, 8)
+	// Two of them talking, a frame every 20 ms for 600 ms.
+	base := time.Now()
+	for _, id := range []uint32{2, 3} {
+		for i := range 30 {
+			r.sources[id].hear([]byte{20}, uint32(i)*960, base.Add(time.Duration(i)*20*time.Millisecond))
+		}
+	}
+	now := base.Add(29 * 20 * time.Millisecond)
+	// The receiver built first is the first connection made, source 1's; it excludes whichever speaker
+	// every other receiver lists first, so a list it shared with them would show that speaker.
+	first := r.sources[1].conn
+	speakers := []string{r.sources[2].conn.userText, r.sources[3].conn.userText}
+	slices.Sort(speakers)
+	excluded, _ := snowflake.Parse(speakers[0])
+	r.excluded[first.user] = map[snowflake.ID]bool{excluded: true}
+	r.mu.Lock()
+	r.assignLocked(now)
+	r.mu.Unlock()
+	for _, c := range r.conns {
+		for _, e := range c.slotMap {
+			if e.User == c.userText {
+				t.Fatalf("%s's slot map holds its own voice: it is another receiver's", c.userText)
+			}
+		}
+		want := speakers
+		if c == first {
+			want = speakers[1:]
+		}
+		if !slices.Equal(c.speaking, want) {
+			t.Errorf("%s hears %v speaking, want %v", c.userText, c.speaking, want)
+		}
+	}
+}
+
+// A source's slots, once published, are never written again: the forward path reads them without the
+// room's lock, and a tick builds the next ones in space of its own. Staged with half the room leaving, so
+// that every source fills fewer slots, and in other places, at the next tick.
+func TestAPublishedSlotListIsNeverWrittenAgain(t *testing.T) {
+	r := benchRoom(8, 8)
+	r.assign()
+	published := map[*[]*slot][]*slot{}
+	for _, src := range r.sources {
+		p := src.slots.Load()
+		published[p] = slices.Clone(*p)
+	}
+	conns := slices.SortedFunc(maps.Values(r.conns), func(a, b *conn) int { return cmp.Compare(a.id, b.id) })
+	for _, c := range conns[:len(conns)/2] {
+		delete(r.conns, c.id)
+	}
+	r.assign()
+	for p, was := range published {
+		if !slices.Equal(*p, was) {
+			t.Fatal("a published slot list was written by the next tick")
 		}
 	}
 }

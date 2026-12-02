@@ -293,7 +293,8 @@ func (c *conn) setSlotMap(m []voiceproto.SlotEntry) bool {
 	if slices.Equal(c.slotMap, m) {
 		return false
 	}
-	c.slotMap = m
+	// A copy: m is the room's working space, filled again at the next tick.
+	c.slotMap = slices.Clone(m)
 	c.mapVersion++
 	return true
 }
@@ -326,7 +327,8 @@ func (c *conn) setSpeaking(users []string) bool {
 	if slices.Equal(c.speaking, users) {
 		return false
 	}
-	c.speaking = users
+	// A copy, as the slot map's.
+	c.speaking = slices.Clone(users)
 	c.speakingVersion++
 	return true
 }

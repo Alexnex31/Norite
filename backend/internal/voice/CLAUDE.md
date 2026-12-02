@@ -23,6 +23,10 @@ And on the SFU, from M26 (ADR 0023 as amended):
   the audio level re-encoded, and no RTCP crosses a hop. Since M36a it adds two of its own, the
   connection's transport-wide number and abs-send-time, written into buffers of the slot's, never through
   Pion's interceptor, which allocates.
+- **A selection tick works in the room's own space** (`room.tick`), emptied and filled again ten times a
+  second rather than made: a quiet tick allocates nothing, which `TestAQuietTickMakesNothing` holds. Whatever
+  outlives a tick, a connection's slot map and speaking list, a source's slots, is a copy made when it
+  changed; a new list a tick builds for somebody to keep follows the same rule.
 - **Everything a peer sends is bounded against a hostile one**, and each bound has a test that plays it:
   packets and bits per track, RTCP and messages per connection, data channels, SRTP streams against
   the offer, and the remote candidates ICE adds. A rate past its bound is dropped, and past twice it for
