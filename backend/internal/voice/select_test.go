@@ -391,6 +391,37 @@ func TestAPublishedSlotListIsNeverWrittenAgain(t *testing.T) {
 	}
 }
 
+// A tick's lists are as long as the last receiver's when the next one starts, and a longer receiver's
+// entries stay behind that length, in the capacity: emptied only up to it, they kept the sources and
+// connections of whoever had left for as long as the room lasted. Staged as a receiver of three candidates
+// followed by one of one.
+func TestAResetTickKeepsNobodyWhoLeft(t *testing.T) {
+	var tk tick
+	tk.reset()
+	gone := &source{conn: &conn{}}
+	s := &slot{conn: gone.conn}
+	tk.sources = append(tk.sources, gone, gone, gone)[:1]
+	tk.candidates = append(tk.candidates, gone, gone, gone)[:1]
+	tk.chosen = append(tk.chosen, gone, gone, gone)[:1]
+	tk.rest = append(tk.rest, gone, gone, gone)[:1]
+	tk.conns = append(tk.conns, gone.conn, gone.conn, gone.conn)[:1]
+	tk.free = append(tk.free, s, s, s)[:1]
+	tk.fills = append(tk.fills, append([]*slot{}, s, s, s)[:1])
+	tk.reset()
+	for name, l := range map[string][]*source{"sources": tk.sources, "candidates": tk.candidates,
+		"chosen": tk.chosen, "rest": tk.rest} {
+		if slices.Contains(l[:cap(l)], gone) {
+			t.Errorf("a reset tick's %s still holds a source that left", name)
+		}
+	}
+	if slices.Contains(tk.conns[:cap(tk.conns)], gone.conn) {
+		t.Error("a reset tick's conns still hold a connection that left")
+	}
+	if slices.Contains(tk.free[:cap(tk.free)], s) || slices.Contains(tk.fills[0][:cap(tk.fills[0])], s) {
+		t.Error("a reset tick's slots still hold a connection that left")
+	}
+}
+
 // twoKinds is a room whose receiver has two slots of each kind, and two senders of each kind to fill them.
 func twoKinds() (*room, *conn) {
 	s := &SFU{lim: DefaultLimits(), log: zerolog.Nop()}

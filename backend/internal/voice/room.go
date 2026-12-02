@@ -81,14 +81,16 @@ func (t *tick) reset() {
 	clear(t.loudness)
 	clear(t.speaking)
 	clear(t.fillOf)
-	// Emptied as well as shortened, so that nothing keeps a connection or a source that left the room.
+	// Emptied as well as shortened, so that nothing keeps a connection or a source that left the room, and up
+	// to their capacity: a receiver's lists are as long as the last receiver's, and a longer one's entries
+	// stay behind that.
 	for _, l := range [...][]*source{t.sources, t.candidates, t.chosen, t.rest} {
-		clear(l)
+		clear(l[:cap(l)])
 	}
-	clear(t.conns)
-	clear(t.free)
+	clear(t.conns[:cap(t.conns)])
+	clear(t.free[:cap(t.free)])
 	for i := range t.fills {
-		clear(t.fills[i])
+		clear(t.fills[i][:cap(t.fills[i])])
 		t.fills[i] = t.fills[i][:0]
 	}
 	t.sources, t.conns = t.sources[:0], t.conns[:0]
