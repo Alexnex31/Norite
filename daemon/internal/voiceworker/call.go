@@ -972,9 +972,12 @@ func (v *Voice) run(ctx context.Context, c *call, account string, result chan<- 
 		<-selfDone
 	}()
 	// The worker has its answer: from here what the person changes reaches it, and what they changed while
-	// the join was on its way goes now, the self the voice server was joined with included.
+	// the join was on its way goes now, the self the voice server was joined with included. A key still down
+	// goes too, but not a press already let go: it was over before there was a call to speak in, and played
+	// now it would open the gate on whatever the microphone hears as the call starts.
 	v.mu.Lock()
 	c.answered, c.sentRights, c.sentSub = true, answer.Rights, voiceipc.Subscribe{Drop: []string{}}
+	c.sentPresses = c.presses
 	v.mu.Unlock()
 	v.push(c)
 	ready, why, by := v.await(ctx, w, readyWithin, func(ev Event) (bool, string) {
