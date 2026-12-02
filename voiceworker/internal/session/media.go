@@ -926,7 +926,9 @@ func (sl *slot) setDecoder(d opus.Decoder) {
 
 // ensureDecoder makes the slot's decoder for a packet about to be buffered, on receive's goroutine and never
 // in the mix: an instance takes about 2 ms, much more under -race, and the speakers' callback has a frame
-// for every slot. It is bounded by its context, since the watchdog watches the mix's calls alone.
+// for every slot. Nothing bounds it: its context cannot interrupt a call into an instance (internal/opus),
+// and the watchdog watches the mix's calls alone, so one that never returned would leave this slot's reader
+// stuck, its sender unheard, where a stuck call in the mix ends the call.
 func (m *media) ensureDecoder(sl *slot) {
 	if sl.decoder() != nil {
 		return
