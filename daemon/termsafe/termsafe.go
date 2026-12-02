@@ -105,6 +105,18 @@ func Block(s string) string { return filter(s, true) }
 // Exported as the predicate itself so the two cannot disagree about which runes those are.
 func Removes(r rune) bool { return mustRemove(r, true) }
 
+// Cut returns s cut to at most n bytes, on a character's boundary: cut inside one, the bytes left are
+// invalid, and an encoder writes each as an escape longer than the byte, past the bound (M28).
+func Cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func filter(s string, keepLayout bool) string {
 	// Invalid bytes go first, and that ordering is load-bearing rather than tidiness. Ranging a string
 	// decodes an invalid byte as U+FFFD, which is printable, so a raw 0x9b — CSI itself, and not valid

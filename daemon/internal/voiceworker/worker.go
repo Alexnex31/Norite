@@ -28,7 +28,6 @@ import (
 	"runtime"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -496,7 +495,7 @@ func (w *Worker) checkHello(f gatewayproto.Frame) error {
 	// a client and says which to upgrade, and here the two are one install, replaced together.
 	if c := gatewayproto.Check(w.opts.Version, lenient.Version); !c.Compatible {
 		return fmt.Errorf("the voice worker beside this daemon is version %s and the daemon %s; reinstall "+
-			"Norite so both are of one release", termsafe.Text(truncate(lenient.Version, 64)), w.opts.Version)
+			"Norite so both are of one release", termsafe.Text(termsafe.Cut(lenient.Version, 64)), w.opts.Version)
 	}
 	var h voiceipc.Hello
 	if err := ipc.Decode(f, &h); err != nil {
@@ -572,15 +571,4 @@ func (w *Worker) decode(f gatewayproto.Frame) (Event, error) {
 		return Event{Sending: &s}, nil
 	}
 	return Event{}, broke(fmt.Sprintf("op %d, which a worker does not send after HELLO", f.Op))
-}
-
-// truncate cuts s to at most n bytes, on a character's boundary.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }

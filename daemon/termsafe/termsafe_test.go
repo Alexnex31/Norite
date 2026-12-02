@@ -312,3 +312,26 @@ func TestRemovesIsWhatBlockRemoves(t *testing.T) {
 		}
 	}
 }
+
+// Cut keeps within its bound on a character's boundary, whatever the script, and leaves a string inside it
+// alone.
+func TestCutStopsOnACharactersBoundary(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		n    int
+		want string
+	}{
+		{"short", 10, "short"},
+		{"exactly", 7, "exactly"},
+		{"abcdef", 3, "abc"},
+		{"aé", 2, "a"}, // é is two bytes, and the bound falls inside it
+		{"日本", 4, "日"}, // three bytes each
+		{"🎙x", 3, ""},  // four bytes, and nothing before it
+		{"x🎙", 4, "x"},
+	} {
+		got := Cut(c.s, c.n)
+		if got != c.want || len(got) > c.n || !utf8.ValidString(got) {
+			t.Errorf("Cut(%q, %d) = %q, want %q", c.s, c.n, got, c.want)
+		}
+	}
+}
