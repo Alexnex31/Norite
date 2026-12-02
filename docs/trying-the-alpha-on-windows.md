@@ -43,16 +43,18 @@ irm https://raw.githubusercontent.com/Alexnex31/Norite/main/scripts/install.ps1 
 ```
 
 The installer puts the programs in `%LOCALAPPDATA%\Programs\Norite` and on your `PATH`, starts the
-background **daemon** that keeps you connected, and runs `norite setup`, which asks:
+background **daemon** that keeps you connected, as a task that starts it at every logon with no window and
+no administrator rights, and runs `norite setup`, which asks:
 
 1. **whether the instance the link names is the one you meant.** Your password goes there, so look at the
    address before pressing Enter;
 2. **whether you already have an account there.** If not, you pick a username (your public `@handle`),
    give an email address (to sign in with, seen by nobody else) and a password (12 characters or more,
    invisible as you type it, on purpose), and the instance invite code if the instance asks for one;
-3. **whether to keep the daemon running**, as a task that starts it at every logon with no window and no
-   administrator rights. Enter says yes;
-4. **whether to join the guild** the link leads to, once it has shown it.
+3. **whether to join the guild** the link leads to, once it has shown it.
+
+Run on a PC whose daemon is not running, `norite setup` also asks whether to keep it running; Enter says
+yes.
 
 On an `http://` instance it warns that your password crosses the network unencrypted, which is expected on
 a home network or inside a VPN. Your sign-in is kept in the **Credential Manager**. `norite setup` is safe
