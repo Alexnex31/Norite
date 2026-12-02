@@ -152,16 +152,16 @@ curl -fsSL https://raw.githubusercontent.com/Alexnex31/Norite/main/scripts/insta
 ```
 
 On Windows, [Trying the alpha on Windows](trying-the-alpha-on-windows.md) has the line. The installer
-installs `norite`, starts the background **daemon** that keeps you connected, and runs `norite setup`, which
-asks:
+installs `norite`, starts the background **daemon** that keeps you connected, which from then on starts
+whenever you log in, and runs `norite setup`, which asks:
 
 1. **the instance URL**;
 2. **whether you already have an account there**. The administrator does. Anybody else picks a username
    (their public `@handle`), gives an email address (to sign in with, seen by nobody else) and a password
-   (12 characters or more), and, on an `invite` instance, the instance invite;
-3. **whether to keep the daemon running** whenever you log in. Enter says yes.
+   (12 characters or more), and, on an `invite` instance, the instance invite.
 
-Every step already done is said and skipped, so `norite setup` is safe to run again.
+Every step already done is said and skipped, so `norite setup` is safe to run again. Run on a machine whose
+daemon is not running, it also asks whether to keep the daemon running whenever you log in; Enter says yes.
 
 Then create a guild and a channel, and invite people:
 
@@ -185,8 +185,12 @@ norite channel create 365082143254118400 --name lounge --type voice
 ```
 
 ```
-365082149730123776  text     general
-365082151280054272  voice    lounge
+365082149730123776  text        general
+  topic:    -
+  position: 0
+365082151280054272  voice       lounge
+  topic:    -
+  position: 0
 ```
 
 ```sh
